@@ -8,9 +8,11 @@ agents' work), so the fetcher is the safety. Every request, and every redirect i
     metadata is 169.254.169.254), carrier-grade NAT, multicast or reserved;
   - the site's robots.txt allows the path for the user agent `bootagents` (a robots.txt that cannot be read blocks it);
   - at most one request a second to the same host, 5 redirects, 2 MB of body, 10 seconds a request, text content only.
-Known limits: no JavaScript runs, so pages built in the browser come back empty; there are no cookies or logins; a hostile
-DNS server for an allowed site could answer differently between the check and the connection (use a `sites` list, not `*`,
-where that matters).
+The connection goes to the address that was checked: the host is resolved once, every address must be public, and the request
+is sent to the first of them (the Host header and the TLS server name stay the host's own, so certificates still verify). A
+hostile DNS server cannot answer differently between the check and the connection. Only when a test passes its own transport
+is the URL left alone (`pin=False`).
+Known limits: no JavaScript runs, so pages built in the browser come back empty; there are no cookies or logins.
 
 Page text is untrusted data from the internet, so it can contain instructions meant for the model. Every result carries a
 note saying so; the tools only read, and an agent that acts on what it read should be one that cannot do harm with it.
@@ -144,14 +146,25 @@ def check_header(name: str) -> None:
 
 # ---------------------------------------------------------------- fetching
 
+def pinned(url: str, address: str, host: str) -> tuple[str, str, dict]:
+    """(url with the address in place of the name, the Host header, request extensions): the request goes to `address`, says it is
+    for the original host, and the TLS handshake and certificate check use the host's name, not the address."""
+    parts = urlsplit(url)
+    ip = address.split("%")[0]
+    netloc = f"[{ip}]" if ":" in ip else ip
+    if parts.port: netloc += f":{parts.port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, "")), parts.netloc, {"sni_hostname": host}
+
+
 class Fetcher:
     """Fetches pages under the rules in the module docstring. One per agent, so robots.txt answers and the per-host pace are
     shared by its calls. `transport` and `resolve` let a test stand in for the network."""
 
     def __init__(self, sites: tuple[str, ...], transport=None, resolve=None, interval: float = INTERVAL, sleep=time.sleep,
-                 exact: bool = False, max_bytes: int = MAX_BYTES, within: tuple = ()):
+                 exact: bool = False, max_bytes: int = MAX_BYTES, within: tuple = (), pin: bool | None = None):
         self.sites, self.transport, self.interval, self.sleep = sites, transport, interval, sleep
         self.within = within                # further lists of sites (guardrails): a host has to be allowed by every one
+        self.pin = transport is None if pin is None else pin    # connect to the checked address (always, unless a test brings its own transport)
         self.max_bytes = min(max_bytes, MAX_BYTES)       # a role may lower it, never raise it
         self.exact = exact                  # only the hosts listed, not their subdomains (a role pointed at an endpoint)
         self.resolve = resolve or (lambda host, port: [i[4][0] for i in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)])
@@ -161,6 +174,11 @@ class Fetcher:
 
     def check(self, url: str) -> tuple[str, str]:
         """(host, url) when the rules allow a request to url; else WebError."""
+        host, url, _ = self.checked(url)
+        return host, url
+
+    def checked(self, url: str) -> tuple[str, str, list[str]]:
+        """(host, url, the addresses the host resolved to, all public) when the rules allow a request to url; else WebError."""
         parts = urlsplit(url.strip())
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise WebError(f"only http and https URLs can be read, not {url[:80]!r}")
@@ -178,7 +196,7 @@ class Fetcher:
             raise WebError(f"cannot look up {host}: {e}") from None
         if not addresses or not all(public(a) for a in addresses):
             raise WebError(f"{host} is not a public internet address, so it cannot be read")
-        return host, parts.geturl()
+        return host, parts.geturl(), addresses
 
     def pace(self, host: str) -> None:
         with self.lock:
@@ -191,14 +209,17 @@ class Fetcher:
         """One request to a checked URL, redirects not followed. The body is read up to MAX_BYTES (marked truncated beyond).
         `auth` is (host, header, value): the header is sent only to exactly that host, over https (so never to a redirect's
         other host)."""
-        host, url = self.check(url)
+        host, url, addresses = self.checked(url)
         self.pace(host)
         headers = {"User-Agent": user_agent(), "Accept": accept}
         if auth and host == auth[0] and urlsplit(url).scheme == "https":
             headers[auth[1]] = auth[2]
+        extensions = {}
+        if self.pin:                                     # connect to the address that was checked, not to a second lookup of the name
+            url, headers["Host"], extensions = pinned(url, addresses[0], host)
         with httpx.Client(transport=self.transport, timeout=TIMEOUT, follow_redirects=False, headers=headers) as client:
             try:
-                with client.stream("GET", url) as r:
+                with client.stream("GET", url, extensions=extensions) as r:
                     body, truncated = b"", False
                     for chunk in r.iter_bytes():
                         body += chunk

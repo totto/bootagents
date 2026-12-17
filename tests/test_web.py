@@ -106,6 +106,81 @@ def test_the_real_resolver_refuses_loopback_names_without_any_network():
 
 # ---------------------------------------------------------------- fetching
 
+# a name that is public when it is checked and loopback a moment later (DNS rebinding): the request must go to the address
+# that was checked, so the second answer is never used
+def rebinding_fetcher(seen, answers):
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, headers={"content-type": "text/plain"}, content="ok")
+    calls = iter(answers)
+    return web.Fetcher(("*",), httpx.MockTransport(handler), lambda host, port: next(calls), 0, lambda s: None, pin=True)
+
+
+def test_the_request_goes_to_the_address_that_was_checked_not_to_a_second_lookup():
+    seen = []
+    f = rebinding_fetcher(seen, [[PUBLIC], ["127.0.0.1"]])
+    assert f.get("https://rebind.example.com/page?q=1").status_code == 200
+    (request,) = seen
+    assert request.url.host == PUBLIC and request.url.path == "/page" and request.url.query == b"q=1"
+    assert request.headers["host"] == "rebind.example.com"                       # the site still sees its own name
+    assert request.extensions["sni_hostname"] == "rebind.example.com"            # and TLS checks the certificate against it
+
+
+def test_a_name_that_turns_private_after_the_first_check_is_never_requested_through_fetch():
+    seen = []
+    f = rebinding_fetcher(seen, [[PUBLIC]] + [["127.0.0.1"]] * 5)               # fetch() checks, then robots.txt and the page look again
+    with pytest.raises(web.WebError, match="not a public internet address|could not be read"):
+        f.fetch("https://rebind.example.com/")
+    assert seen == []                                                            # nothing was sent to the loopback address
+
+
+def test_every_hop_of_a_redirect_is_sent_to_the_address_its_own_check_returned():
+    addresses = {"a.example.com": "93.184.216.34", "b.example.org": "93.184.216.99"}
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.host, request.headers["host"], request.url.path))
+        if request.url.path == "/robots.txt": return httpx.Response(404)
+        if request.headers["host"] == "a.example.com":
+            return httpx.Response(302, headers={"location": "https://b.example.org/landing"})
+        return httpx.Response(200, headers={"content-type": "text/plain"}, content="landed")
+    f = web.Fetcher(("*",), httpx.MockTransport(handler), lambda host, port: [addresses[host]], 0, lambda s: None, pin=True)
+    url, reply = f.fetch("https://a.example.com/start")
+    assert (url, reply.text) == ("https://b.example.org/landing", "landed")
+    assert ("93.184.216.34", "a.example.com", "/start") in seen
+    assert ("93.184.216.99", "b.example.org", "/landing") in seen
+    assert all(ip in addresses.values() for ip, _, _ in seen)                    # no request went to a name, only to checked addresses
+
+
+def test_the_token_still_goes_only_to_its_own_host_when_pinned():
+    seen = []
+
+    def handler(request):
+        seen.append((request.headers["host"], request.headers.get("x-api-key")))
+        return httpx.Response(200, headers={"content-type": "text/plain"}, content="ok")
+    f = web.Fetcher(("*",), httpx.MockTransport(handler), lambda host, port: [PUBLIC], 0, lambda s: None, pin=True)
+    f.get("https://api.example.com/v1", auth=("api.example.com", "X-API-Key", "k3y"))
+    f.get("https://other.example.com/v1", auth=("api.example.com", "X-API-Key", "k3y"))
+    assert seen == [("api.example.com", "k3y"), ("other.example.com", None)]
+
+
+def test_pinning_keeps_the_port_and_brackets_an_ipv6_address():
+    assert web.pinned("https://example.com:8443/a?b=1#top", PUBLIC, "example.com") == (
+        f"https://{PUBLIC}:8443/a?b=1", "example.com:8443", {"sni_hostname": "example.com"})
+    url, host_header, _ = web.pinned("http://example.com/", "2606:2800:220:1::1", "example.com")
+    assert url == "http://[2606:2800:220:1::1]/" and host_header == "example.com"
+
+
+def test_the_checked_address_is_still_refused_when_it_is_not_public():
+    f = rebinding_fetcher([], [["127.0.0.1"]])
+    with pytest.raises(web.WebError, match="not a public internet address"):
+        f.get("http://example.com/")
+
+
+def test_a_fetcher_without_its_own_transport_pins_and_one_with_a_test_transport_does_not():
+    assert web.Fetcher(("*",)).pin is True
+    assert web.Fetcher(("*",), httpx.MockTransport(lambda r: httpx.Response(200))).pin is False
+
 def test_a_page_is_fetched_with_the_agents_user_agent_and_its_robots_file_is_read_once():
     net = Net({"https://example.com/a": page("A"), "https://example.com/b": page("B")})
     f = net.fetcher()
