@@ -71,7 +71,9 @@ def test_the_server_starts_on_other_ports_when_its_usual_ones_are_taken(tmp_path
     squatters = []
     for port in (9000, 9300, 9500):                                   # a port someone else already uses is taken as well
         if not port_in_use(port):
-            s = socket.socket(); s.bind(("127.0.0.1", port)); s.listen(); squatters.append(s)
+            s = socket.socket()
+            if os.name != "nt": s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # the port may be in TIME_WAIT from the test before
+            s.bind(("127.0.0.1", port)); s.listen(); squatters.append(s)
     proc, page, lead, context = start_server(tmp_path, monkeypatch)
     try:
         assert (page, lead, context) != (9000, 9300, 9500) and not {page, lead, context} & {9000, 9300, 9500}
