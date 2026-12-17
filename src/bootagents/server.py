@@ -7,7 +7,7 @@ is taken is replaced by a free port the OS picks, and the address printed at sta
     bootagents-server --reload            (development: restarts everything when a .py or .md file of the source changes)
 
 Other top-level agents (bootagents-dummy, bootagents-worker <role> <port>) show up in the page's agent list once they run."""
-import argparse, asyncio, sys, time
+import argparse, asyncio, signal, sys, time
 from pathlib import Path
 from functions import llm, ports
 from functions.core.runnable import Runnable, wait_for_http
@@ -69,7 +69,18 @@ class Server(Runnable):
               f"page: http://127.0.0.1:{page}   (lead on {lead}, context on {context}; Ctrl+C to stop)", flush=True)
         return procs
 
+    @staticmethod
+    def stop_on_terminate():
+        """Treat SIGTERM (`kill`, `systemctl stop`, `docker stop`, a test's terminate()) like Ctrl+C: the run loops below end and
+        stop the monitor, the lead and the context agent. Without this the signal ends only this process and leaves them running,
+        holding their ports. (Windows has no catchable SIGTERM; there a stop is a hard kill of this process only.)"""
+        def terminate(signum, frame):
+            raise KeyboardInterrupt
+        if hasattr(signal, "SIGTERM") and sys.platform != "win32":
+            signal.signal(signal.SIGTERM, terminate)
+
     def run(self):
+        self.stop_on_terminate()
         if self.reload:
             if getattr(sys, "frozen", False):
                 print("--reload watches the source files and is for development; the packaged exe has none", file=sys.stderr, flush=True)
