@@ -6,12 +6,13 @@ Shrinking changes text the prompt cache has already stored, and everything after
 than a normal read of it), so shrinking at every step would defeat the cache: the first live run showed it. It is therefore done
 rarely, in one go, only when `MIN_GAIN` characters would be dropped (a history that has grown very long); until then the cache pays
 a tenth for the old results. A stub stays a stub. Results of `spawn_subagents`
-(the sub-agents' answers, which the lead is there to merge) and of `ask_user` are never shrunk, and neither is an error."""
+(the sub-agents' answers, which the lead is there to merge) and the answers to questions (`ask_user`, `ask_caller`) are never
+shrunk, and neither is an error."""
 KEEP_RESULTS = 3            # the newest messages of tool results that stay whole
 MIN_GAIN = 40_000           # characters: shrink only when that much would go (about 10,000 tokens); see below
 TRIM_OVER = 1200            # characters: a result up to this long is never shrunk
 HEAD = 500                  # characters of a shrunk result that stay (a web result starts with its url and title)
-EXEMPT = ("spawn_subagents", "ask_user")
+EXEMPT = ("spawn_subagents", "answer_subagent", "ask_user", "ask_caller")
 
 
 def stub(text: str) -> str:

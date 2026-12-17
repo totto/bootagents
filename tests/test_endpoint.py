@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import skills
+from functions import request as requests
 from functions import env, llm, skillset as ss, vault, web
 from functions.core.loop_agent import LoopAgent
 from functions.core.web_agent import WebAgent
@@ -93,6 +94,7 @@ def run_task(monkeypatch, role, sk, *calls, parent_port=None):
     for name in ("parent_id_of", "brief_of", "service_of"):
         monkeypatch.setattr(f"functions.core.agent.{name}", lambda m: "")
     monkeypatch.setattr("functions.core.agent.skillset_of", lambda m: ss.from_wire(sk.to_wire()))       # names only travel
+    monkeypatch.setattr("functions.core.agent.request_of", lambda m: requests.DEFAULT)
     last: list = []
 
     async def chat(role_name, messages, tools, brief="", skillset=None, **more):
@@ -195,6 +197,7 @@ def hand_down(monkeypatch, sk, roles):
     for name in ("parent_id_of", "brief_of", "service_of"):
         monkeypatch.setattr(f"functions.core.agent.{name}", lambda m: "")
     monkeypatch.setattr("functions.core.agent.skillset_of", lambda m: ss.from_wire(sk.to_wire()))
+    monkeypatch.setattr("functions.core.agent.request_of", lambda m: requests.DEFAULT)
     turns = [llm._call_turn(llm.SPAWN, {"subagents": [{"role": r, "task": "read"} for r in roles]}), text("done")]
 
     async def chat(*a, **k):

@@ -27,22 +27,33 @@ class WebAgent(LLMAgent):
         return self.page_tools(skills.get(self.role))
 
     @staticmethod
-    def page_tools(s) -> dict:
-        fetcher = web.Fetcher((web.host_of(s.endpoint),), exact=True) if s.endpoint else web.Fetcher(s.sites)
+    def page_tools(s, within: tuple = ()) -> dict:
+        more = {"within": within} if within else {}                 # guardrails: further lists a host has to be on
+        fetcher = (web.Fetcher((web.host_of(s.endpoint),), exact=True, **more) if s.endpoint
+                   else web.Fetcher(s.sites, **more))
         return web.make_tools(fetcher, s.search or None, endpoint=s.endpoint, auth_header=s.auth_header)
 
     def tools_for(self, job) -> dict:
         """The web tools of this task: the same for every task, except that a site-search role's are bound to the task's site."""
         s = skills.get(self.role)
+        within = job.guards.get("sites", ())
         if s.search != "site":
-            if s is skills.raw(self.role) and not (s.endpoint or s.based_on):     # nothing of a skillset in it: one fetcher,
-                return self.web_tools                                             # which paces the requests of all tasks
+            if not within and s is skills.raw(self.role) and not (s.endpoint or s.based_on):   # nothing of a skillset or a
+                return self.web_tools                          # guardrail in it: one fetcher, which paces all tasks' requests
             if job.site_tools is None:                       # a skillset can change the role between tasks: built per task
-                job.site_tools = self.page_tools(s)
+                job.site_tools = self.page_tools(s, within)
             return job.site_tools
         if job.site_tools is None:
-            job.site_tools = web.make_site_tools(job.task.text, s.sites, lambda scope: web.Fetcher(scope))
+            more = {"within": within} if within else {}
+            job.site_tools = web.make_site_tools(job.task.text, s.sites, lambda scope: web.Fetcher(scope, **more))
         return job.site_tools
+
+    def may_ask_caller(self, job):
+        """A role that reads any site is not offered ask_caller: a page could have it ask for data and send it away."""
+        return "*" not in skills.get(self.role).sites and super().may_ask_caller(job)
+
+    def tool_of(self, job, name):
+        return self.tools_for(job).get(name) or super().tool_of(job, name)
 
     def extra_tools(self, job):
         return [t.spec() for t in self.tools_for(job).values()]
@@ -51,7 +62,7 @@ class WebAgent(LLMAgent):
         mine = self.tools_for(job)
         if call.name not in mine:
             return await super().run_call(job, up, call)
-        limit = skills.get(self.role).max_requests
+        limit = job.guards.low("max_requests", skills.get(self.role).max_requests)
         job.requests += 1
         if job.requests > limit:
             return Result(f"request limit reached: at most {limit} web requests per task. Answer with what you have.", error=True)

@@ -554,7 +554,8 @@ def test_the_agent_card_on_the_interfaces_page_is_exactly_what_an_agent_serves(c
 
 def test_a_task_can_say_whether_it_goes_with_context_and_how_much_history(client, registry, monkeypatch):
     seen = []
-    monkeypatch.setattr(monitor.RUNS, "start", lambda url, role, text, with_context=True, history=5: seen.append((with_context, history)) or type("R", (), {"id": "x"})())
+    monkeypatch.setattr(monitor.RUNS, "start", lambda url, role, text, with_context=True, history=5, debug=False, guardrails=None:
+                        seen.append((with_context, history)) or type("R", (), {"id": "x"})())
     register(registry, 9400)
     post = lambda **extra: client.post("/api/tasks", json={"port": 9400, "text": "hi", **extra})
     assert post().status_code == 201 and post(context=False).status_code == 201 and post(history=0).status_code == 201

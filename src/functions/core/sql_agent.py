@@ -21,8 +21,25 @@ class SQLAgent(LLMAgent):
         """The tools over this task's database: built per task, because a connection may differ from one skillset to the next."""
         if job.sql_tools is None:
             s = skills.get(self.role)
-            job.sql_tools = sql.make_tools(sql.SQLite(sql.database_file(s)), s.table or None)     # the file, or the one the connection names
+            only = self.tables(job, s)
+            job.sql_tools = sql.make_tools(sql.SQLite(sql.database_file(s)), only)     # the file, or the one the connection names
         return job.sql_tools
+
+    @staticmethod
+    def tables(job, s) -> list | None:
+        """The only tables this task may use: the role's, narrowed by the guardrail; None for any."""
+        guarded = job.guards.get("table")
+        if guarded is None:
+            return list(s.table) or None
+        return sorted(guarded & set(s.table) if s.table else guarded)
+
+    def check_guards(self, job):
+        super().check_guards(job)
+        if self.tables(job, skills.get(self.role)) == []:            # (an empty list would mean any table)
+            raise PermissionError(f"the guardrail table ({self.held_by(job, 'table')}) leaves {self.role} no table it may use")
+
+    def tool_of(self, job, name):
+        return self.tools_for(job).get(name) or super().tool_of(job, name)
 
     def extra_tools(self, job):
         return [t.spec() for t in self.tools_for(job).values()]

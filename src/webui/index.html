@@ -33,8 +33,25 @@
     <button>Send</button>
     <label title="send the running summary and the earlier tasks of this session along with the task"><input type="checkbox" id="withctx" checked> send with context</label>
     <label title="how many of the session's earlier tasks (with their results) go along; 0 sends only the summary"><small>earlier tasks</small> <input type="number" id="history" min="0" max="20" value="5" aria-label="how many earlier tasks to send along"></label>
+    <label title="every agent sends back what it was given, each step it takes and what it answers; it is kept in the session"><input type="checkbox" id="debug"> debug</label>
     <span id="msg"></span>
   </div>
+  <details id="guardbox">
+    <summary id="guardsum">Guardrails</summary>
+    <div><small>Limits for this task and every agent started for it. They only tighten what the roles and the skillset already allow.</small></div>
+    <div class="sendrow">
+      <label title="nothing that changes data is offered or run"><input type="checkbox" id="g_read_only"> read only</label>
+      <label title="no web or API role, no MCP server, no function that uses the network"><input type="checkbox" id="g_no_network"> no network</label>
+      <label title="no question to you, so what needs your approval is refused"><input type="checkbox" id="g_no_questions"> no questions</label>
+      <label><small>max seconds</small> <input type="number" id="g_max_seconds" min="1" aria-label="max seconds"></label>
+      <label title="for each agent, its sub-agents included"><small>max tokens</small> <input type="number" id="g_max_tokens" min="1" aria-label="max tokens"></label>
+      <label title="sub-agents the task may start; 0: none"><small>max agents</small> <input type="number" id="g_max_agents" min="0" aria-label="max sub-agents"></label>
+    </div>
+    <div class="sendrow">
+      <label title="roles that must not work on this task, comma-separated"><small>deny roles</small> <input id="g_deny_roles" size="28" aria-label="denied roles"></label>
+      <label title="tools that must not be run, comma-separated"><small>deny tools</small> <input id="g_deny_tools" size="28" aria-label="denied tools"></label>
+    </div>
+  </details>
 </form>
 
 <h1>Agents</h1>

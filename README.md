@@ -180,6 +180,10 @@ flowchart LR
     toolcall --> scrub["<b>Output</b><br/>secrets replaced,<br/>outside text flagged"]
 ```
 
+Four more things hold for every task, described under Reference: **guardrails** built into the agent classes, the **task
+request** that carries what you ask of all agents of one task, **debug records** of what every agent was given, did and
+answered, and a sub-agent's way to **ask the agent that started it**.
+
 ## Quick start
 
 You need **Python 3.10 or newer** (3.11 for the eval rig) and git. The commands are for PowerShell on Windows; on Linux or
@@ -335,8 +339,9 @@ Each agent (`functions.core.agent.Agent`) works the same way, whether it is the 
    the sub-agents it started.
 
 Log lines are forwarded verbatim up the tree, indented by depth, so the root sees the whole run, for example
-`    [generalist] finished` under `  [worker2] spawning 2 sub-agent(s)`. A sub-agent's question travels up through
-every parent to the human, and the answer travels back down. If a sub-agent fails, its parent fails too, and the
+`    [generalist] finished` under `  [worker2] spawning 2 sub-agent(s)`. A sub-agent's question for the human travels up
+through every parent, and the answer travels back down (one for its parent stays there: see
+[Asking the agent above](#asking-the-agent-above)). If a sub-agent fails, its parent fails too, and the
 failure reaches the caller as a `FAILED` task.
 
 **Limits** (in `functions/task.py`): at most 4 sub-agents per agent, a depth of 2 below the root, and 12 sub-agents
@@ -418,6 +423,65 @@ sub-agent roles keeps what goes into their caller's model small; a limit on the 
 around it is removed). A model that answers otherwise is asked once more; after that the task fails.
 
 An attachment of an earlier task cannot yet be used as input to a new one.
+
+## The task request
+
+Whoever sends a task can ask something of **every agent** that works on it. It is a short, fixed list, set once, passed down
+to each sub-agent, and out of a model's reach:
+
+| field | meaning |
+|---|---|
+| `debug` | every agent sends back a record of what it was given, each step and its result (below) |
+| `guardrails` | limits for this task, which can only tighten what already holds (below) |
+
+On the Tasks page these are the **debug** box and the folded **Guardrails** section; on the console `bootagents-send --debug
+--read-only --max-agents 2 ...`; in Python `send_task(url, text, request=Request(debug=True, guardrails=...), on_debug=...)`.
+It never holds a role's parameters, values or credentials.
+
+## Guardrails
+
+A guardrail is a limit that the code enforces, whatever the task text, a web page or a model says. They are **built into the
+agent classes**, at four levels, each only tighter than the one before:
+
+1. **The class**, always on: a web agent reads public addresses only and follows robots.txt; a sql agent has no delete, drop
+   or raw SQL; connectors only read; a change on an MCP server needs your yes; at most 4 sub-agents at a time, depth 2.
+2. **The role**, in its skill file: `read_only: yes`, `no_network: yes`, `max_tokens: 50000`, `max_seconds: 120`,
+   `max_steps: 3`, `max_agents: 2`, and `asks_user: never`, which takes the question tool away.
+3. **The skillset** of the session: which roles, tools and credentials there are, its limits, and its narrowed roles.
+4. **The task**: the guardrails of the task request, for that task and everything started for it.
+
+| guardrail | what it does |
+|---|---|
+| `read_only` | nothing that changes data is offered or run; a plain agent whose function writes refuses the task |
+| `no_network` | no web or API role, no MCP server, no function that uses the network |
+| `no_questions` | no question to you, so what would need your approval is refused |
+| `max_seconds`, `max_tokens`, `max_steps` | the task stops (tokens are counted per agent with its sub-agents, not exactly across parallel ones) |
+| `max_depth`, `max_children`, `max_agents`, `max_rounds` | fewer sub-agents and rounds |
+| `deny_roles`, `deny_tools` | those roles and tools are not used |
+| `table`, `sites`, `operations`, `files`, `max_requests`, `max_bytes` | a narrower role of that kind |
+
+What an agent is held by, it hands on to its sub-agents. A refusal names the guardrail and whether the role or the task set it.
+The session keeps the guardrails with the task they were sent with. [PROPERTIES.md](PROPERTIES.md) has the list for each class.
+
+## Debug records
+
+Send a task with **debug** and each agent of it (the lead and every sub-agent) sends back a record of every step: the task it
+got and under which rules, what was given to the model (only what is new since the call before) and what the model answered,
+each tool, MCP and connector call with its arguments and result, rounds and verdicts, questions and answers, and the result with
+its tokens. The records travel the way log lines do, arrive while the task runs and are **stored in the session**, in the file
+`works/sessions/<name>.json` (a `debug` step per task) and in its Markdown form. The **Debug** page shows them as a tree of
+agents with one fold per step. Records are whole, with credential values replaced, and they hold whatever data the task carried.
+They are never part of the context sent with a later task. A session file may be 100 MB; a record that would pass that is not
+stored and the task's log says so. `bootagents-send --debug` writes them to a file and prints its path. `BOOTAGENTS_TRACE` still
+writes the same records to files in a folder.
+
+## Asking the agent above
+
+A sub-agent that lacks something its parent may know asks it with `ask_caller`, at most three times in a task. The question
+does not reach you: the parent's model, which is waiting for its results, gets the question, answers it with what it has or says
+it has nothing, and then gets the results. A parent may first use its own tools, ask you, or ask its own caller. A repeat agent
+has no model and passes the question one step up. The log shows each exchange (`asks its caller: …`, `answered critic: …`).
+A web role that may read any site is not given the tool.
 
 ## The eight agent types
 
@@ -970,6 +1034,10 @@ on, and the result is added when it ends (a failure is a result with `"ok": fals
 is in time order, so tasks that run at the same time are mixed: group by `task_id`. `task_id` is the page's id for the
 task; `agent_task_id` is the id the agent gave it.
 
+A task sent with **debug** also has a step `{"type": "debug", "task_id", "role", "records": [...]}` (see
+[Debug records](#debug-records); the page is given only how many there are, and asks for them on the Debug page), and one sent
+with guardrails keeps them on its input step.
+
 **Context.** After each step of a task, that is when it is sent, when the agent asks a question, when you answer and
 when the run ends, the page asks the **context agent** (`bootagents-context`, port 9500, started by `bootagents-server`)
 for a summary and adds it as a `context` step; `after` says which step it follows (`input`, `question`, `answer` or
@@ -1085,6 +1153,8 @@ bootagents-send 9450 -q "buy milk"                 # -q hides the agent's log li
 bootagents-send lead -o out "the cities as a CSV file"   # -o saves the attached files in a folder
 "some text" | bootagents-send 9400                 # the task can come from stdin
 bootagents-send http://127.0.0.1:9400 "hi"         # or give a full URL
+bootagents-send lead --debug "compare two databases"      # writes what every agent did to debug-<time>.jsonl
+bootagents-send lead --read-only --max-agents 2 --deny-tool web_fetch "tidy the notes"    # guardrails for this task
 ```
 
 The agent's log lines go to stderr and only the result goes to stdout, so the output can be piped. If the agent asks a
@@ -1173,6 +1243,8 @@ skill's `handler` and a skill's `tools` are functions already registered with `@
 runs in the executable of its kind, and the name must be lowercase letters, digits and `_`, not a built-in role's (a file cannot
 replace `lead` or `researcher`) and not ending in `_` and a number. A file that breaks a rule is skipped and listed, with the
 reason, at the top of the Skills page, and never stops an agent from starting. `SKILLS.md` stays about the built-in roles.
+The form also takes the role's [guardrails](#guardrails): read only, no network, and its own limits of time, tokens, steps and
+sub-agents.
 
 ### Skillsets
 
@@ -1401,6 +1473,9 @@ src/functions/      shared libraries (imported by the runnables, never started d
     ports.py        Ports without a port authority: bind, announce, pid check (see "Ports")
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
+    request.py      The task request: what the sender asks of every agent of a task (debug, guardrails)
+    guards.py       Guardrails as values: checked, combined (only ever tighter), and what they refuse
+    trace.py        The records of what an agent was given, did and answered: debug records and BOOTAGENTS_TRACE
     env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
     llm.py          chat(): one model turn with tools. Claude if LLM_KEY is in .env, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)

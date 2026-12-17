@@ -8,7 +8,7 @@ from a2a.types import TaskState
 from starlette.testclient import TestClient
 import skills
 from bootagents import monitor
-from functions import llm, skillset as ss
+from functions import guards, llm, skillset as ss
 from functions.core.agent import Agent
 from functions.core.llm_agent import LLMAgent
 from functions.core.loop_agent import LoopAgent
@@ -266,7 +266,7 @@ def test_the_offline_lead_plans_only_with_the_roles_it_is_offered():
 # ---------------------------------------------------------------- the enforcement
 
 def job_under(rules, left=5):
-    return SimpleNamespace(task=Task("t", "x", "lead", 0, 10, "", "", "", rules), left=left,
+    return SimpleNamespace(task=Task("t", "x", "lead", 0, 10, "", "", "", rules), left=left, guards=guards.NONE, asked_by_sub=False,
                            ledger=SimpleNamespace(total=SimpleNamespace(total=0)))
 
 

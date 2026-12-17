@@ -469,7 +469,7 @@ def make_tools(db: SqlInterface, only: tuple[str, ...] | list[str] | None = None
     """The six tools over a database, by name. They only call the interface, so the model can do nothing it does not offer.
     With `only` (the tables a skill names) a call on any other table is refused, and sql_describe lists just those."""
     def tool(name, description, schema, fn):
-        return Tool(name, description, schema, fn)
+        return Tool(name, description, schema, fn, writes=name in WRITE_TOOLS)
 
     def export(table, format="csv", **query):
         data, count = db.export(table, format, **query)

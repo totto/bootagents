@@ -149,8 +149,9 @@ class Fetcher:
     shared by its calls. `transport` and `resolve` let a test stand in for the network."""
 
     def __init__(self, sites: tuple[str, ...], transport=None, resolve=None, interval: float = INTERVAL, sleep=time.sleep,
-                 exact: bool = False, max_bytes: int = MAX_BYTES):
+                 exact: bool = False, max_bytes: int = MAX_BYTES, within: tuple = ()):
         self.sites, self.transport, self.interval, self.sleep = sites, transport, interval, sleep
+        self.within = within                # further lists of sites (guardrails): a host has to be allowed by every one
         self.max_bytes = min(max_bytes, MAX_BYTES)       # a role may lower it, never raise it
         self.exact = exact                  # only the hosts listed, not their subdomains (a role pointed at an endpoint)
         self.resolve = resolve or (lambda host, port: [i[4][0] for i in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)])
@@ -168,6 +169,8 @@ class Fetcher:
         host = parts.hostname.lower().rstrip(".")
         if not (host in self.sites if self.exact else allowed(host, self.sites)):
             raise WebError(f"{host} is not one of the sites this agent may read ({', '.join(self.sites)})")
+        if not all(allowed(host, group) for group in self.within):
+            raise WebError(f"{host} is not one of the sites the guardrails of this task allow")
         try:
             port = parts.port or (443 if parts.scheme == "https" else 80)
             addresses = self.resolve(host, port)
@@ -401,7 +404,7 @@ def make_tools(fetcher: Fetcher, search: str | None = None, transport=None, endp
              {"type": "object", "properties": {
                  "query": {"type": "string", "description": f"what to search for, at most {MAX_QUERY} characters"},
                  "count": {"type": "integer", "description": f"how many results (default {SEARCH_COUNT}, at most {MAX_SEARCH_COUNT})"}},
-              "required": ["query"]}, web_search, (PROVIDERS[search],))]
+              "required": ["query"]}, web_search, (PROVIDERS[search],), network=True)]
     keys = (AUTH,) if host else ()                              # read inside the tools only; the model never sees or names it
     return {t.name: t for t in found + [
         Tool("web_fetch", "Read a web page: returns its title, readable text (in pieces: `start` and `max_chars`; `next_start` "
@@ -409,9 +412,9 @@ def make_tools(fetcher: Fetcher, search: str | None = None, transport=None, endp
              {"type": "object", "properties": {
                  "url": url, "start": {"type": "integer", "description": "character to start the text at (default 0)"},
                  "max_chars": {"type": "integer", "description": f"most text to return (default {TEXT_CHARS}, at most {MAX_TEXT_CHARS})"}},
-              "required": ["url"]}, web_fetch, keys),
+              "required": ["url"]}, web_fetch, keys, network=True),
         Tool("web_tables", "Read the tables of a web page: returns each as a list of rows of cell text. " + UNTRUSTED,
-             {"type": "object", "properties": {"url": url}, "required": ["url"]}, web_tables, keys)]}
+             {"type": "object", "properties": {"url": url}, "required": ["url"]}, web_tables, keys, network=True)]}
 
 
 # ---------------------------------------------------------------- searching one site
@@ -649,18 +652,18 @@ def make_site_tools(task_text: str, sites: tuple[str, ...], make_fetcher=None) -
     return {t.name: t for t in [
         Tool("site_find_search", "Open a page of the site named in the task and list its search forms: the field to fill, what the "
              "form sends besides, and an example address. Reports a search box that needs JavaScript, and says so when there is none. "
-             + UNTRUSTED, {"type": "object", "properties": {"page": page}}, site.find_search, keys),
+             + UNTRUSTED, {"type": "object", "properties": {"page": page}}, site.find_search, keys, network=True),
         Tool("site_search", "Search the site named in the task: opens its page, finds the search form, fills the search field with "
              "the query and returns the result page (text, links). Use `form` to pick another search form that site_find_search "
              "listed. Never put a secret in the query. " + UNTRUSTED,
              {"type": "object", "properties": {
                  "query": {"type": "string", "description": f"what to search for, at most {MAX_QUERY} characters"},
                  "page": page, "form": {"type": "integer", "description": "which search form to use (default 0: the best one)"}},
-              "required": ["query"]}, site.search, keys),
+              "required": ["query"]}, site.search, keys, network=True),
         Tool("site_read", "Read a page of the site named in the task (a search result, a link): returns its title, readable text (in "
              "pieces: `start` and `max_chars`; `next_start` says where the next begins) and, for the first piece, its links. Only "
              "pages of that site can be read. " + UNTRUSTED,
              {"type": "object", "properties": {
                  "url": page, "start": {"type": "integer", "description": "character to start the text at (default 0)"},
                  "max_chars": {"type": "integer", "description": f"most text to return (default {TEXT_CHARS}, at most {MAX_TEXT_CHARS})"}},
-              "required": ["url"]}, site.read, keys)]}
+              "required": ["url"]}, site.read, keys, network=True)]}

@@ -169,3 +169,11 @@ table.roledef td { padding: 2px 0; }
 pre.rules { white-space: pre-wrap; background: #f6f6f6; border-radius: 6px; padding: 10px; font-size: 13px; max-height: 40vh; overflow: auto; }
 dialog.sessiondlg { width: min(900px, 94vw); }
 pre.sessiontext { max-height: 62vh; min-height: 120px; }
+
+/* the Debug page: one box per agent, sub-agents inside their caller, a fold per step */
+.dagent { margin-top: 8px; }
+.dagent > summary { color: #222; font-size: 15px; }
+.dkids { margin-left: 18px; }
+.dstep pre { background: #f4f4f4; border-radius: 6px; padding: 8px 10px; margin: 4px 0 8px; font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dstep b { font-size: 13px; }
+#guardbox input[type=number] { width: 6rem; }

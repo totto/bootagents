@@ -14,6 +14,8 @@ const KEYS_TEXT = ['description', 'use_when', 'avoid_when', 'input', 'output']; 
 // What a new skill starts with, so that only the name, the description and the instructions need thinking about: every
 // text the parser requires has a sensible value (the same ones the built-in generalist uses), and the instructions start
 // from a short text for the kind. The description is left empty on purpose: it is what the planner reads to pick the role.
+// the numbers a role may hold itself to (guardrails); each kind shows its own, max_seconds every kind
+const LIMITS = ['max_seconds', 'max_tokens', 'max_steps', 'max_depth', 'max_children', 'max_agents'];
 const DEFAULTS = {
   kind: 'llm', spawnable: true, max_rounds: 3,
   asks_user: 'only if essential information is missing',
@@ -152,12 +154,17 @@ function buildSkillForm() {
   F.instructions = h('textarea', {rows: 8, placeholder: 'The instructions of the agent (what it is for, how it answers).'});
   F.msg = h('span', {class: 'e'});
   F.max_result_tokens = h('input', {type: 'number', min: 1, max: 16000, placeholder: 'no limit'});
+  F.read_only = h('input', {type: 'checkbox'});
+  F.no_network = h('input', {type: 'checkbox'});
+  for (const k of LIMITS) F[k] = h('input', {type: 'number', min: k === 'max_depth' || k === 'max_children' || k === 'max_agents' ? 0 : 1, placeholder: 'no limit of its own'});
   F.need = h('p', {class: 'note'});
   F.del = h('button', {type: 'button'}, 'Delete');
   const groups = {                                          // which fields each kind shows
     handler: ['plain'], llm_model: ['llm', 'loop', 'sql', 'web'], llm_key: ['llm', 'loop', 'sql', 'web'], max_result_tokens: ['llm', 'loop', 'sql', 'web'], tools: ['llm', 'loop', 'web'], mcp: ['llm', 'loop'], worker: ['repeat'], check: ['repeat'], max_rounds: ['repeat'],
     sites: ['web'], search: ['web'], max_requests: ['web'], endpoint: ['web', 'api', 'files'], auth_header: ['web'], database: ['sql'], connection: ['sql'], table: ['sql'],
     auth: ['api'], auth_name: ['api'], auth_user: ['api'], operations: ['api'], fileops: ['files'], files: ['files'], max_bytes: ['api', 'files'],
+    max_tokens: ['llm', 'loop', 'repeat', 'sql', 'web'], max_steps: ['llm', 'loop', 'sql', 'web'],          // guardrails of the role
+    max_depth: ['loop', 'repeat'], max_children: ['loop', 'repeat'], max_agents: ['loop', 'repeat'],
   };
   const rows = {
     handler: field('Function', F.handler, 'a function registered with @tool in src/handlers'),
@@ -180,6 +187,11 @@ function buildSkillForm() {
     database: field('Database file', F.database, 'a SQLite file in the work area: give this or a connection'),
     connection: field('Connection', F.connection, '@name of the value in .env that holds sqlite:///<file>; never the string itself'),
     table: field('Table(s)', F.table, 'optional: the only tables the role may use, comma-separated; empty means any table of the database'),
+    max_tokens: field('Max tokens', F.max_tokens, 'guardrail: the task stops when this agent and its sub-agents have used them'),
+    max_steps: field('Max steps', F.max_steps, 'guardrail: the model turns one task may take'),
+    max_depth: field('Max depth', F.max_depth, 'guardrail: how deep sub-agents may nest'),
+    max_children: field('Max at a time', F.max_children, 'guardrail: sub-agents at a time'),
+    max_agents: field('Max sub-agents', F.max_agents, 'guardrail: sub-agents for one task'),
   };
   const show = () => {
     for (const [k, kinds] of Object.entries(groups)) rows[k].hidden = !kinds.includes(F.kind.value);
@@ -212,6 +224,9 @@ function buildSkillForm() {
     field('Returns', F.returns, 'JSON: the result is checked before it is sent, and the task fails if it is not JSON'),
     field('Parameters', F.params, 'optional, one per line: name: type; required; default=x; what it is. Types: string, int, number, bool, choice (choices=a|b), list, url. A skillset can set them. A secret one: name: secret; default=@name; what it is.'),
     field('Use when', F.std.use_when), field('Avoid when', F.std.avoid_when), field('Asks the user', F.asks_user, 'one of the fixed texts the planner reads'),
+    field('Max seconds', F.max_seconds, 'guardrail: the task stops before its next step once this time is over'),
+    h('label', {class: 'chk'}, F.read_only, 'read only: nothing that changes data is offered or run'),
+    h('label', {class: 'chk'}, F.no_network, 'no network: no MCP server and no function that uses the network'),
     h('label', {class: 'chk'}, F.spawnable, 'a loop agent may start it as a sub-agent'),
     h('label', {}, 'Instructions', F.instructions),
     h('div', {class: 'btns'}, h('button', {type: 'submit'}, 'Save'), F.del, h('button', {type: 'button', onclick: () => $('skform').hidden = true}, 'Close'), F.msg));
@@ -221,6 +236,9 @@ function buildSkillForm() {
     const fields = {name: F.name.value.trim(), kind: F.kind.value, runnable: F.runnable.value, spawnable: F.spawnable.checked};
     for (const k of KEYS_TEXT) fields[k] = F[k].value.trim();
     fields.asks_user = F.asks_user.value;
+    if (F.read_only.checked) fields.read_only = 'yes';
+    if (F.no_network.checked) fields.no_network = 'yes';
+    for (const k of LIMITS) if (!groups[k] || groups[k].includes(F.kind.value)) fields[k] = F[k].value;
     if (F.returns.value === 'json') fields.returns = 'json';
     for (const line of F.params.value.split('\n').map(l => l.trim()).filter(Boolean)) {
       const at = line.indexOf(':'), name = line.slice(0, at).trim();
@@ -306,6 +324,9 @@ function fillForm(fields, instructions, existing, copied = false) {
   F.max_result_tokens.value = fields.max_result_tokens || '';
   F.params.value = Object.entries(fields).filter(([k]) => k.startsWith('param.')).map(([k, v]) => `${k.slice(6)}: ${v}`).join('\n');
   F.spawnable.checked = fields.spawnable !== false;
+  const yes = v => ['yes', 'true'].includes(String(v || '').toLowerCase());
+  F.read_only.checked = yes(fields.read_only); F.no_network.checked = yes(fields.no_network);
+  for (const k of LIMITS) F[k].value = fields[k] || '';
   F.instructions.value = instructions || '';
   F.msg.textContent = ''; F.del.hidden = !existing;
   F.show();

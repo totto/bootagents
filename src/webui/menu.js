@@ -9,6 +9,7 @@ export const SECTIONS = [
     {href: './', label: 'Tasks'},                        // send a task, and the session it is in
     {href: 'sessions', label: 'Sessions'},               // start a session or open a saved one to go on in
     {href: 'run', label: 'Run'},                         // one run, live, with its result
+    {href: 'debug', label: 'Debug'},                     // what every agent of a task was given, did and answered
   ]},
   {label: 'Skillsets', pages: [
     {href: 'skillsets', label: 'Suggest and edit'},      // the editor, and the draft from a description

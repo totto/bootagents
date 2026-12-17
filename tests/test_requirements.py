@@ -30,7 +30,7 @@ def test_every_kind_of_agent_has_its_requirements():
     assert set(req.KINDS) == set(agents.IMPLEMENTATIONS) == set(skills.KINDS)            # a new agent type adds its entry here
     t = req.table()
     assert t["sql"]["one_of"] == ["database", "connection"] and t["sql"]["body"] == ""
-    assert [f["key"] for f in t["plain"]["optional"]] == [] and [f["key"] for f in t["repeat"]["required"]] == ["worker", "check"]
+    assert [f["key"] for f in t["plain"]["optional"]] == ["max_seconds", "read_only", "no_network"] and [f["key"] for f in t["repeat"]["required"]] == ["worker", "check"]
     assert {f["key"] for f in t["common"]["required"]} == {"name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output"}
 
 
@@ -163,7 +163,8 @@ def test_a_loop_agent_refuses_to_start_a_role_the_task_rules_deny_as_not_ready()
     rules = req.not_ready_rules(held=[])
     from types import SimpleNamespace
     from functions.task import Task
-    job = SimpleNamespace(task=Task("t", "x", "lead", 0, 10, "", "", "", rules), left=5)
+    from functions import guards
+    job = SimpleNamespace(task=Task("t", "x", "lead", 0, 10, "", "", "", rules), left=5, guards=guards.NONE)
     agent = LoopAgent.__new__(LoopAgent); agent.depth = 0
     why = agent.refusal(job, [{"role": "order_book", "task": "t"}])
     assert "order_book" in why and "researcher" in why                                     # refused, and the allowed ones are named

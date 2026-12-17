@@ -1,9 +1,9 @@
 """Tiny helper: host an AgentExecutor as an A2A server (JSON-RPC over HTTP)."""
 import os, time, json, atexit, contextlib, collections
 import uvicorn
-from functions import ports, results, tokens
+from functions import ports, request as requests, results, tokens
 from functions.registry import REG
-from functions.task import SERVICE_KEY, service_id, with_brief, with_service, with_skillset
+from functions.task import ASK_KEY, DEBUG_KEY, SERVICE_KEY, service_id, with_brief, with_request, with_service, with_skillset
 from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 from a2a.server.agent_execution import AgentExecutor
@@ -73,6 +73,10 @@ class TaskStore(InMemoryTaskStore):
         self.with_files: list[str] = []
 
     async def save(self, task, context) -> None:
+        kept = [m for m in task.history if DEBUG_KEY not in m.metadata.fields]      # debug records went to the caller as
+        if len(kept) != len(task.history):                                          # they were made: none are held here
+            del task.history[:]
+            task.history.extend(kept)
         await super().save(task, context)
         if task.id not in self.with_files and any(p.HasField("raw") for a in task.artifacts for p in a.parts):
             self.with_files.append(task.id)
@@ -128,12 +132,14 @@ async def connect(url):
     return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None))))
 
 
-async def send_task(url, text, on_status=None, ask=None, brief="", service=None, skillset=None):
+async def send_task(url, text, on_status=None, ask=None, brief="", service=None, skillset=None, request=None, on_debug=None):
     """Hand one task to the agent at `url` and see it through: log lines go to on_status(state, text), and whenever the
     agent needs the human (INPUT_REQUIRED) the question goes to the async function `ask` and its answer is sent back.
     `brief` is what came before the task (see functions.context.brief); it rides along in the message metadata.
     `skillset` (functions.skillset.Skillset) is the rules the task runs under: it travels with the task and every sub-agent task
     below it (None, or one that restricts nothing, sends none).
+    `request` (functions.request.Request) is what is asked of every agent of the task: debug records, which then go to
+    `on_debug(dict)` as they are made, and guardrails; its max_seconds counts from now.
     `service` is the service id to send it under (default: BOOTAGENTS_SERVICE_ID); it is stamped on the task and on the human's
     answers, and the summary's "service_id" is the one the agent's answer carried.
     The summary's "tokens" is what the task cost, sub-agents included (functions.tokens), or None. Returns the final summary from consume(); without `ask`, a question ends the call with its state INPUT_REQUIRED."""
@@ -143,8 +149,14 @@ async def send_task(url, text, on_status=None, ask=None, brief="", service=None,
     try:
         sid = service_id() if service is None else service
         msg = with_skillset(with_service(with_brief(new_text_message(text, role=1), brief), sid), skillset)
+        if request is not None:
+            with_request(msg, requests.started(request))
+        def record(text):
+            try: data = json.loads(text)
+            except ValueError: return
+            if on_debug and isinstance(data, dict): on_debug(data)
         while True:
-            r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status)
+            r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status, on_debug=record)
             if r["state"] != TaskState.TASK_STATE_INPUT_REQUIRED or ask is None:
                 return r
             msg = with_service(new_text_message(await ask(r["text"]), role=1, task_id=r["task_id"], context_id=r["context_id"]), sid)
@@ -152,14 +164,15 @@ async def send_task(url, text, on_status=None, ask=None, brief="", service=None,
         await client.close()
 
 
-async def consume(stream, on_status=None):
+async def consume(stream, on_status=None, on_debug=None):
     """Drain an A2A response stream into one summary: final state, ids, status text, artifact text, the media type of that
-    text and the attachments (functions.results.Attachment)."""
+    text and the attachments (functions.results.Attachment), and "ask": "caller" when the pause is a question for the caller.
+    A debug record (a status update marked as one) goes to `on_debug(text)` alone: it is never a log line or a status."""
     from a2a.types import TaskState
     from a2a.helpers import get_stream_response_text, get_artifact_text
     from google.protobuf.json_format import MessageToDict
     out = dict(state=None, task_id=None, context_id=None, text="", artifacts=[], tokens=None, service_id=None,
-               media_type=None, attachments=[])
+               media_type=None, attachments=[], ask=None)
     def took(meta):                                   # what the agent said its task cost and which service it was for, from artifact or message metadata
         d = MessageToDict(meta)
         if isinstance(d.get(tokens.KEY), dict): out["tokens"] = d[tokens.KEY]
@@ -178,8 +191,12 @@ async def consume(stream, on_status=None):
             took(t.status.message.metadata)
         elif k == "status_update":
             u = r.status_update
+            if DEBUG_KEY in u.status.message.metadata.fields:
+                if on_debug: on_debug(get_stream_response_text(r))
+                continue
             out.update(task_id=u.task_id, context_id=u.context_id, state=u.status.state,
-                       text=get_stream_response_text(r))
+                       text=get_stream_response_text(r),
+                       ask=MessageToDict(u.status.message.metadata).get(ASK_KEY))
             took(u.status.message.metadata)
             if on_status: on_status(out["state"], out["text"])
         elif k == "artifact_update":

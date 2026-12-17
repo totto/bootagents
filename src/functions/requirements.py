@@ -20,7 +20,7 @@ refuses that a role is built on. Messages never contain a credential value."""
 import re
 from collections import namedtuple
 
-from functions import api, params, properties, refs, results, stores, vault
+from functions import api, guards, params, properties, refs, results, stores, vault
 
 Field = namedtuple("Field", "key label hint")
 Problem = namedtuple("Problem", "level text")             # level: "error" | "warning"
@@ -102,7 +102,41 @@ def static_problems(fields: dict, instructions: str) -> list[str]:
         problems.append(f"returns must be one of {', '.join(results.RETURNS)}, not {returns[:40]!r}")
     if not str(instructions or "").strip():
         problems.append("the instructions are empty")
+    problems += guard_problems(fields, kind)
     return list(dict.fromkeys(problems))
+
+
+def _yes(value) -> bool:
+    return value is True or str(value or "").strip().lower() in ("yes", "true")
+
+
+def guard_problems(fields: dict, kind: str) -> list[str]:
+    """What a role asks for that its own guardrails forbid: a read_only role with a tool that changes data, a no_network role
+    of a kind, a function or a server that is nothing but network."""
+    from functions import tools
+    read_only, offline = _yes(fields.get("read_only")), _yes(fields.get("no_network"))
+    if not (read_only or offline):
+        return []
+    out = []
+    if offline and kind in guards.NETWORK_KINDS:
+        out.append(f"no_network: a {kind} role does nothing but use the network")
+    if offline and any(str(k).startswith("mcp.") and _filled(v) for k, v in fields.items()):
+        out.append("no_network: an MCP server is reached over the network")
+    named = fields.get("tools") or ""
+    named = named.split(",") if isinstance(named, str) else named
+    found = []
+    for name in (str(n).strip() for n in named):
+        try: found.append(tools.get(name))
+        except Exception: pass                   # an unknown tool is reported where the tools are checked
+    if handler := str(fields.get("handler") or "").strip():
+        try: found.append(tools.resolve_handler(handler))
+        except Exception: pass
+    for t in found:
+        if read_only and t.writes:
+            out.append(f"read_only: the role has {t.name}, which changes data")
+        if offline and t.network:
+            out.append(f"no_network: the role has {t.name}, which uses the network")
+    return out
 
 
 def check(skill) -> list[str]:
@@ -114,6 +148,8 @@ def check(skill) -> list[str]:
     if skill.kind == "files":
         fields["files"] = ", ".join(skill.files)
     fields["max_rounds"] = skill.max_rounds or ""
+    fields.update(read_only=skill.read_only, no_network=skill.no_network, tools=", ".join(skill.tools))
+    fields.update({f"mcp.{server}": ", ".join(chosen) for server, chosen in skill.mcp})
     fields["table"] = ", ".join(getattr(skill, "table", ()))
     fields.update(dict(skill.refs))                                  # a setting written @name is written all the same
     fields.update({prop: f"@{name}" for prop, name in skill.absent})
@@ -167,6 +203,9 @@ def runtime_problems(skill, held=None) -> list[Problem]:
         from functions import mcp_tools
         for problem in mcp_tools.problems(skill):
             error(problem)
+    for problem in guard_problems({"read_only": skill.read_only, "no_network": skill.no_network, "handler": skill.handler,
+                                   "tools": skill.tools, **{f"mcp.{s}": ", ".join(c) for s, c in skill.mcp}}, skill.kind):
+        error(problem)
     for problem in skill.problems:
         error(problem)
     for prop, name in skill.absent:

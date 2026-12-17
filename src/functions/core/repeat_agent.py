@@ -17,7 +17,7 @@ results) is LoopAgent's."""
 import json, re
 import skills
 from functions import agents, properties, tools
-from functions.core.agent import Done, Job
+from functions.core.agent import Done, Job, Pause
 from functions.core.loop_agent import LoopAgent
 from functions.task import MAX_DEPTH
 
@@ -57,16 +57,27 @@ class RepeatAgent(LoopAgent):
         job.phase = phase
         await self.start_round(job, up, f"{phase}-{job.round}", [{"role": role, "task": task}], leaf=True)
 
+    async def caller_question(self, job: Job, up, role: str, text: str):
+        """Without a model there is nothing to answer with: the question goes one step up, or gets "nothing" at the top."""
+        if job.task.parent_id:
+            return Pause(f"[{role}] asks: {text}", ("child_caller", role))
+        await self.reply(job, up, role, "")
+        return None
+
     async def work(self, job, up):
         s = skills.get(self.role)
         worker, checker = skills.get(s.worker), skills.get(s.check)
+        rounds = job.guards.low("max_rounds", s.max_rounds)
         while True:
+            self.check_deadline(job)
             if job.phase is None:                                        # a new round: the worker goes first
-                if job.round >= s.max_rounds:
-                    raise RuntimeError(f"the condition was not met after {s.max_rounds} rounds; "
+                if job.round >= rounds:
+                    raise RuntimeError(f"the condition was not met after {rounds} rounds; "
                                        f"the last result was: {job.last[:300]}")
+                self.check_tokens(job)
                 job.round += 1
-                await self.say(up, f"round {job.round}/{s.max_rounds}")
+                await self.say(up, f"round {job.round}/{rounds}")
+                await self.note(job, up, "round", round=job.round)
                 await self.begin(job, up, "work", s.worker, self.worker_task(job, worker))
             out = await self.collect(job, up)
             if not isinstance(out, dict): return out                     # a sub-agent asked the human: resume after
@@ -77,6 +88,7 @@ class RepeatAgent(LoopAgent):
                 await self.begin(job, up, "check", s.check, self.check_task(job, checker))
                 continue
             done, feedback = verdict(result)
+            await self.note(job, up, "verdict", round=job.round, done=done, feedback=feedback)
             await self.say(up, f"round {job.round}: " + ("condition met" if done else f"not yet: {feedback[:80]}"))
             if done: return Done(job.last)
             job.feedback, job.phase = feedback, None

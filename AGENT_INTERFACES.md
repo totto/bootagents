@@ -63,6 +63,7 @@ A task is a text message from the user role. Optional metadata keys on the messa
 | `service_id` | the service this task belongs to (`BOOTAGENTS_SERVICE_ID`: 1 to 64 of letters, digits and `. _ : @ / -`, otherwise ignored). The agent keeps it as `job.task.service_id` (the message's, else its own environment's) and stamps it on **every** message it sends about the task: log lines, questions, the result artifact's metadata and the failure message, and on the tasks and answers it sends to sub-agents. `send_task(..., service=)` sets it; `r["service_id"]` is the one the answer carried. |
 | `skillset` | the rules the task runs under: a JSON text (at most 20,000 characters) with `roles`, `deny_roles`, `tools`, `deny_tools`, `credentials` (lists, or `null` for everything), `max_depth`, `max_agents`, `max_children`, `max_tokens`, `text` and `value_names` (names only: the values are read from the skillset's file by each agent, see 4.7 and the README, "Values in a skillset"). Absent means the whole catalog; an open skillset is not sent. An agent combines it with its stack's (`BOOTAGENTS_SKILLSET`: what both allow), keeps it as `job.task.skillset`, refuses to run if it does not allow the agent's role (`Agent.admit`, except for roles that never run as sub-agents), hides and refuses the tools it does not allow (`LLMAgent.tool_specs`/`refuse_tool`), stops once it has used `max_tokens` (`check_tokens`), and a loop agent passes it down with each sub-agent's task after checking the roles, depth and children (`LoopAgent.refusal`, `max_depth`). A value that does not parse fails the task. `send_task(..., skillset=)` sets it. |
 | `brief` | what came before this task: earlier tasks and their results as one text. An `llm`/`loop` agent adds it to its system prompt; a `plain` agent ignores it. Never sent to sub-agents (the parent writes their tasks). |
+| `request` | the **task request**: what the sender asks of every agent of the task, as a JSON text: `{"debug": true, "guardrails": {...}, "deadline": <seconds since 1970>}`, every field optional (`functions.request`). Absent means nothing is asked. It is kept as `job.task.request`. A loop agent stamps each sub-agent task with its `debug`, with **everything that holds it** (its role's guardrails and the request's) and with its deadline, so a sub-agent is never looser than its parent. A request with an unknown field or a wrong value fails the task. A model cannot set it. `send_task(..., request=Request(...))` sets it and counts `max_seconds` from then. |
 
 The agent itself is started with the rest of the task's context (role, depth, budget); see section 3.
 
@@ -73,9 +74,18 @@ The response is a stream. Only the states below are used:
 | state | when | `text` |
 |---|---|---|
 | `WORKING` | many times | one log line, `"  " * depth + "[role] message"`, for example `[word_counter] running handlers.text:word_stats` |
-| `INPUT_REQUIRED` | the agent (or one of its sub-agents) needs the human | the question; for a sub-agent's question it starts `[role] asks: ` |
+| `INPUT_REQUIRED` | the agent (or one of its sub-agents) needs an answer | the question; for a sub-agent's question it starts `[role] asks: `. With the status message's metadata `ask: "caller"` it is a question for the caller, not for the human (`r["ask"]`). |
 | `COMPLETED` | finished | no status text: the result is an **artifact** named `"<role> result"` with a text part and one `raw` part per attachment (below). The last `WORKING` line before it is `[role] finished`. |
 | `FAILED` | any exception, a bad input, a step cap, a sub-agent failure | `"<role> failed: <repr of the error>"` |
+
+**Debug records.** With `debug` in the request, a `WORKING` update whose message has the metadata key `debug` is not a log
+line but one **record**: its text is a JSON object `{"time", "role", "task", "event", ...}`. Events: `task` (text, parent, depth,
+brief, parameters, credential names, guardrails, skillset), `model_input` (step, model, the messages added since the call before,
+and `system` and `tools` when they changed), `model` (the answer's blocks, usage, seconds), `tool` (name, input, output, error),
+`shrunk`, `round` and `verdict` (repeat), `question` (to, text), `answer`, `result` (text, tokens, files by name, type and size)
+and `failed`. A parent passes its sub-agents' records on unchanged, so the caller gets the whole tree's, as they are made.
+`consume(..., on_debug=)` gets each record's text, `send_task(..., on_debug=)` the parsed object; they never reach `on_status`.
+Credential values are replaced; nothing else is cut. An agent keeps no records in its task history.
 
 **The result.** The text part is the whole answer, never shortened; its `media_type` is `application/json` when it is a JSON
 object or array (or the role says `returns: json`, which is checked), else `text/plain`. Each **attachment** is a part with
@@ -267,8 +277,12 @@ fails (`<role> used all 6 steps without finishing`).
   (`INPUT_REQUIRED`, as `ask_user` does) until the human approves that call; it does not count toward the two questions;
 - `attach_file(name, content)`: a text file for the human, added to the result (every LLM agent has it; `can_attach = False`
   takes it away, and a skillset can refuse it);
-- `ask_user(question)`: only if the class has `can_ask = True` (the default) and it has asked fewer than 2 times.
-  This pauses the task with `INPUT_REQUIRED` and resumes with the human's answer as the tool result.
+- `ask_user(question)`: only if the class has `can_ask = True` (the default), the role's `asks_user` is not `never`, the
+  task has no `no_questions` guardrail and it has asked fewer than 2 times. This pauses the task with `INPUT_REQUIRED` and
+  resumes with the human's answer as the tool result.
+- `ask_caller(question)`: only for a **sub-agent** (the task has a `parent_task`), at most 3 times in a task. It pauses the
+  task with `INPUT_REQUIRED` marked `ask: "caller"`; the answer, or "the caller has nothing to add", comes back as the tool
+  result. A web role that may read any site (`sites: *`) is not given it, so that a page cannot have it send data away.
 
 The model can only name registered tools: an unknown tool name comes back to it as an error result. A tool that raises
 comes back as an error result too (with credential values removed), so the model can recover. The same function can be a
@@ -340,6 +354,11 @@ An LLM agent that can also delegate. It has everything in 4.2 (but `max_steps = 
 - The tool is offered only while `depth < MAX_DEPTH` and the budget has room. If a round cannot start, the model gets an
   error result.
 - If any sub-agent fails, the parent fails too (`<role> failed: ...`).
+- **A sub-agent's question for its caller** does not go up: it is the result of the call that was waiting
+  (`[role] asks you: ...`), the round stays open, and the parent's model answers with `answer_subagent(role, answer)`
+  (no `answer`: nothing to add). That call returns the next question or the round's results. No new sub-agents can be
+  started while one waits. A model that finishes without answering is reminded once; then the sub-agent is told there is
+  nothing to add and the results are given to the model.
 - **Which code runs for a sub-agent** is the `runnable:` line of its skill. The class there is started with
   `<role> <port> --depth <n> --budget <n> --parent-port <port>`, so a custom runnable for a role must accept those
   arguments (subclass `Worker`, or `Agent`, which parses them for you).
@@ -569,6 +588,29 @@ a message, and nothing is handed to a sub-agent. A loop agent does not offer a r
 `llm_model` and `llm_key` are properties of the model types (LLM, Loop, SQL, Web), by default `@llm_model` and `@llm_key`.
 `llm.chat(role=)` uses them, so two roles of one stack can run on different models and keys.
 
+### Guardrails (all types)
+
+Guardrails are part of the classes (`functions.properties`: `fixed`, `guards`, `cannot`; `functions.guards` holds the values).
+Four levels, each only tighter: the **class** (code, nothing turns it off), the **role** (`read_only`, `no_network`,
+`max_seconds`, `max_tokens`, `max_steps`, `max_depth`, `max_children`, `max_agents` in its skill file, `asks_user: never`,
+and what a kind already has: `sites`, `table`, `operations`, `files`, `max_requests`, `max_rounds`), the **skillset** and the
+**task request**. An agent combines the role's with the request's at intake (`job.guards`) and enforces them:
+
+| guardrail | classes | effect |
+|---|---|---|
+| `max_seconds` | all | stops before the next step once the time is over (a running call is not interrupted) |
+| `deny_roles` | all | those roles refuse the task and are not offered to a planner |
+| `read_only` | all | tools and functions marked `writes` are not offered and not run |
+| `no_network` | all | web and api roles refuse; tools marked `network` (MCP, web) are not run |
+| `max_tokens`, `max_steps`, `deny_tools`, `no_questions` | llm and below | the task stops, or the call is refused |
+| `max_depth`, `max_children`, `max_agents` | loop, repeat | fewer sub-agents |
+| `max_rounds` / `table` / `sites`, `max_requests` / `operations`, `files`, `max_bytes` | repeat / sql / web / connectors | narrower than the role |
+
+A refused call comes back to the model as an error that names the guardrail and whether the role or the task set it. A function
+says it changes data with `@tool(..., writes=True)` and that it uses the network with `network=True`: **mark new tools**.
+A role that lists a tool its own `read_only` or `no_network` forbids is refused when it is saved. [PROPERTIES.md](PROPERTIES.md)
+lists what each class has and why it cannot be concerned by the rest; a test keeps that complete.
+
 ### 4.7 Credentials (all types)
 
 A secret must never reach a model, a task, a log or a result. Values live in `.env` only (git-ignored; template
@@ -620,7 +662,8 @@ from functions.core.agent import Agent, Done, Pause
 
 class MyAgent(Agent):
     async def work(self, job, up):
-        # job.task: Task(id, text, role, depth, budget, parent_id, brief, service_id, skillset)
+        # job.task: Task(id, text, role, depth, budget, parent_id, brief, service_id, skillset, request)
+        # job.guards: what holds this task (check_deadline(job) before each step; job.guards.low("max_x", standard))
         # up: where status updates go; use `await self.say(up, "doing X")` to log a line to the caller
         ...
         return Done("the result")                        # finish
@@ -640,8 +683,10 @@ Rules for `work()`:
 - Return one `Done` or `Pause`. To fail, raise. Files that go with the result are in `job.attachments` (`results.attach`
   inside a tool puts them there; `results.add(job.attachments, [results.make(name, data)])` elsewhere); `finish` sends them.
 - Every tool call a model makes must be answered with a tool result, or the next model call is rejected.
-- An agent type that calls a model or runs a tool records it with `functions.trace.write` (a no-op unless `BOOTAGENTS_TRACE`
-  names a folder), as `LLMAgent` and `PlainAgent` do.
+- An agent type that calls a model or runs a tool records it with `await self.note(job, up, event, ...)` (a no-op unless the
+  task asked for debug or `BOOTAGENTS_TRACE` names a folder), as `LLMAgent` and `PlainAgent` do.
+- A new type declares its guardrails in `functions.properties` (`guards`, or `cannot` with the reason), enforces them, and
+  overrides `check_guards(job)` to refuse a task it cannot do under them.
 
 Then wire it in: a subclass of `Worker` whose `agent_class` returns it for a `kind`, a `kind` value the skill parser
 accepts (`skills.KINDS`), an entry in `functions.requirements.KINDS` saying what a skill of that kind must contain (the

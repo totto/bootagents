@@ -277,6 +277,33 @@ with one result. See README.md for the full description.
   `EVALUATION.md` holds the pattern, the per-role coverage table and the roadmap; keep the table up to date. Do not start a
   live eval unless asked (it costs tokens). Skills: `add-eval-cases`, `review-eval-run` in `.claude/skills/`.
 
+- **Guardrails** (`functions.guards`, declared in `functions.properties`; README "Guardrails"; `tests/test_guardrails.py`):
+  limits built into the agent classes, at four levels, **each only tighter**: class (`fixed`, in code), role (skill file:
+  `guards.ROLE_GUARDS`, and `asks_user: never` = no `ask_user` tool), skillset, task request. Every class declares `guards`
+  (it enforces them) or `cannot` (why it can't be concerned); a test keeps each guardrail on one side for every kind, so a new
+  kind or guardrail must say. `Agent.execute` combines them into `job.guards`; `Agent.check_guards` (each class calls the one
+  above) refuses a task, `check_deadline` runs before each step, `LLMAgent.tool_specs`/`refuse_tool` hide and refuse tools
+  (both: a model can name a hidden one), `LoopAgent` limits and hides roles (`blocked`, `prompt_rules`), the connector, sql and
+  web agents narrow what they build per task. `Tool.writes`/`Tool.network` (`@tool(..., writes=True, network=True)`) are what
+  `read_only`/`no_network` go by: **mark every new tool**. `combine` can never loosen; keep it so, and keep the parent's
+  `job.guards` going down to sub-agents (`LoopAgent.run_child`). A role written against its own guardrails is refused
+  (`requirements.guard_problems`).
+- **The task request** (`functions.request`, `task.with_request/request_of`, metadata `request`; README "The task request"):
+  a fixed list of fields (`debug`, `guardrails`, `deadline`) set by the sender and passed down; a new field is declared there.
+  A model never sets it, it never holds parameters, values or credentials, and one that does not parse fails the task.
+- **Debug records** (`functions.trace`; README "Debug records"): with `debug`, `trace.write` also collects records for the task
+  (`trace.use`), and `Agent.flush/note` send them as `WORKING` updates marked `debug`; parents forward them unchanged
+  (`LoopAgent.collect`), `serve.consume` hands them to `on_debug` only, `serve.TaskStore` drops them from the history. The
+  session keeps them in a `debug` step (counted, not sent, in `snapshot`; `/api/session/debug/{id}`, `webui/debug.js`), saves at
+  most once a second while there are records and stops storing before the file would be too large to open. They are never part
+  of a context summary or brief. A new step an agent takes calls `self.note(...)`; a model call records its input first
+  (`LLMAgent.record_input`: only what is new). Values are whole, credentials scrubbed.
+- **Asking the caller** (README "Asking the agent above"; `tests/test_debug_and_ask.py`): a sub-agent's `ask_caller` pauses
+  with `Pause(q, ("caller", None))`, the question is marked `ask: caller` and no parent passes it up. The parent loop agent gets
+  it as the result of the waiting call and answers with `answer_subagent` (`Job.open_question`, `caller_waiting`); no new
+  round meanwhile; a model that won't answer is reminded once, then `between_steps` collects with "nothing"
+  (`llm.NOTHING`). A repeat agent forwards it (`child_caller`). A web role with `sites: *` is never offered `ask_caller`: keep it so.
+  The four asking and delegating tools are `llm.ALWAYS` (not role tools) and `history.EXEMPT` keeps the answers.
 - **MCP tools of a role** (`functions.mcp_tools`; README "MCP servers"; the plan and what is left: `MCP_PLAN.md`): an llm or
   loop skill has `mcp.<server>: tool, tool` lines (`Skill.mcp`; property `mcp`, which sql, web and repeat drop). The agent
   builds them as ordinary `tools.Tool`s named `<server>__<tool>` from the saved definition (`LLMAgent.remote_tools`) and calls

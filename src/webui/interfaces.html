@@ -108,6 +108,7 @@ message carry the context around it:</p>
   <tr><td><code data-fill="metadata.service_id">service_id</code></td><td>The service this task belongs to (set with <code data-fill="service_var">BOOTAGENTS_SERVICE_ID</code>, shown at the right of the menu). An agent stamps it on <em>every</em> message it sends about the task: log lines, questions, the result, a failure, and the tasks and answers it sends down to its sub-agents.</td></tr>
   <tr><td><code data-fill="metadata.skillset">skillset</code></td><td>The rules the session's skillset sets: which roles, tools and credentials the task and the sub-agents below it may use, and some limits. Every agent that receives it applies it and passes it down with each sub-agent task; a skillset that does not parse fails the task.</td></tr>
   <tr><td><code data-fill="metadata.brief">brief</code></td><td>What came before: earlier tasks of the same session and their results, as one text. LLM and loop agents put it into their prompt, a plain agent ignores it. It is never passed down to sub-agents: the parent writes their tasks itself.</td></tr>
+  <tr><td><code data-fill="metadata.request">request</code></td><td>The <strong>task request</strong>: what the sender asks of <em>every</em> agent of the task, as JSON, for example <code>{"debug": true, "guardrails": {"read_only": true}}</code>. Set once by the sender; each parent passes it on to its sub-agents with what holds the parent added, never loosened. A model cannot set it. One that does not parse fails the task.</td></tr>
 </table>
 <p>How the agent was started (role, depth, budget, parent port) is not in the message. It is on the agent's command line.</p>
 
@@ -116,7 +117,7 @@ message carry the context around it:</p>
 <table class="t">
   <tr><th>State</th><th>When</th><th>Text</th></tr>
   <tr><td><code>WORKING</code></td><td>Many times while it runs</td><td>One log line: indentation for the depth, then <code>[role] message</code>. A parent forwards its children's lines upward unchanged, so the indentation shows who is nested under whom.</td></tr>
-  <tr><td><code>INPUT_REQUIRED</code></td><td>The agent, or one of its sub-agents, needs the human</td><td>The question. A question from a sub-agent is relayed upward by every parent on the way, starting with <code>[role] asks:</code>.</td></tr>
+  <tr><td><code>INPUT_REQUIRED</code></td><td>The agent needs an answer before it can go on</td><td>The question. One for the human is relayed upward by every parent on the way, starting with <code>[role] asks:</code>. One for the caller is marked with the metadata key <code data-fill="metadata.ask">ask</code> and the parent answers it itself.</td></tr>
   <tr><td><code>COMPLETED</code></td><td>It is done</td><td>None. The result is an <strong>artifact</strong> named <code>&lt;role&gt; result</code> with a text part and one <code>raw</code> part per attached file.</td></tr>
   <tr><td><code>FAILED</code></td><td>Any error, a bad input, a step cap, or a sub-agent that failed</td><td><code>&lt;role&gt; failed: …</code>. A parent whose sub-agent fails fails too.</td></tr>
 </table>
@@ -130,10 +131,21 @@ files to its own result. A loop agent is told to compress its sub-agents' texts 
 <code data-fill="attachments.count">20</code> files of <code data-fill="attachments.total_mb">25</code> MB together. The Tasks page saves them
 with the session and offers them as downloads.</p>
 
-<h2>5. Asking the human</h2>
+<p>With <code>debug</code> in the request there is a second kind of <code>WORKING</code> update, marked with the metadata key
+<code data-fill="metadata.debug">debug</code>. Its text is one <strong>record</strong> as JSON: who (role and task id), when, and what
+happened: the task as it came, what a model was given (only what is new since the call before) and what it answered, each tool call
+with its arguments and result, a question and its answer, the result. Records travel the way log lines do, every parent passing them
+up unchanged, and are never mixed into the log. No agent keeps them: the Tasks page stores them with the session and shows them on the
+<a href="debug">Debug</a> page. Credential values are removed; everything else is whole.</p>
+
+<h2>5. Asking a question</h2>
 <p>An agent that cannot go on sends <code>INPUT_REQUIRED</code> with its question and stops, keeping its place. The question travels up
 through every parent to the caller. The human's answer is a new message with the <em>same task id and context id</em> the question came with;
 it travels back down to the agent that asked, which carries on where it stopped. On the Tasks page that is the Answer box under the log.</p>
+<p>A sub-agent with a model can also ask <strong>the agent that started it</strong> (the tool <code>ask_caller</code>, at most three
+times in a task). The parent's model gets the question where it was waiting for the results, answers with
+<code>answer_subagent</code> (or with nothing to add), and then gets the results or the next question. A repeat agent has no model, so
+it passes the question to its own caller. A web role that may read any site is not given the tool.</p>
 
 <h2>6. Starting sub-agents</h2>
 <p>Only loop and repeat agents start others. A loop agent has one extra tool, <code>spawn_subagents</code>: the model names the roles and writes
@@ -196,7 +208,20 @@ consume() →      {"state": COMPLETED, "task_id": "…", "context_id": "…", "
 <p class="note">The same thing happens at every level: the lead reads its sub-agents' streams, and a sub-agent that is itself a loop agent reads
 its own. A parent only ever sees the <em>one</em> result of each child, never what the child's children said to it, except as log lines.</p>
 
-<h2>8. What never travels</h2>
+<h2>8. Guardrails</h2>
+<p>Limits that hold an agent whatever its task or its model says. They are built into the agent classes, at four levels, each only
+tighter than the one before:</p>
+<table class="t">
+  <tr><th>Level</th><th>Set by</th><th>For example</th></tr>
+  <tr><td>Class</td><td>the code; nothing turns it off</td><td>a web agent reads public addresses only; a sql agent has no delete or raw SQL; an MCP write needs your yes</td></tr>
+  <tr><td>Role</td><td>its skill file</td><td><code>read_only: yes</code>, <code>max_tokens: 50000</code>, <code>asks_user: never</code></td></tr>
+  <tr><td>Skillset</td><td>the session's rules</td><td>which roles, tools and credentials there are, and its limits</td></tr>
+  <tr><td>Task</td><td>the sender, in the task request</td><td>read only, no network, no questions, max seconds, max tokens, max agents, denied roles and tools</td></tr>
+</table>
+<p>Each class enforces its own and says in the log which guardrail and level refused something. The full list per class is in
+<code>PROPERTIES.md</code> under Guardrails.</p>
+
+<h2>9. What never travels</h2>
 <ul>
   <li><strong>Credentials.</strong> Values are handed to a child once, on its stdin, only the ones its role needs. Every log line, question, result and failure is scrubbed of them, and a model never sees one.</li>
   <li><strong>SQL.</strong> A model fills in typed fields of a generated tool; it never sends SQL anywhere.</li>

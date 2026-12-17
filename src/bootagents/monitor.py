@@ -26,7 +26,7 @@ from google.protobuf.json_format import MessageToDict
 import skills, webui
 from functions import agents as agent_list, context, tools, properties
 from functions import task as task_contract, tokens
-from functions import mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
+from functions import guards, mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
 from functions.registry import REG
 from functions.core.runnable import Runnable, watch_parent
 from functions.session import Session, sessions_dir
@@ -380,7 +380,8 @@ async def get_interfaces(request):
                    "max_agents": task_contract.MAX_AGENTS, "max_rounds": task_contract.MAX_ROUNDS,
                    "default_rounds": task_contract.DEFAULT_ROUNDS},
         "metadata": {"parent_task": "parent_task", "service_id": task_contract.SERVICE_KEY, "skillset": task_contract.SKILLSET_KEY,
-                     "brief": "brief", "tokens": tokens.KEY},
+                     "brief": "brief", "tokens": tokens.KEY, "request": task_contract.REQUEST_KEY,
+                     "debug": task_contract.DEBUG_KEY, "ask": task_contract.ASK_KEY},
         "service_var": task_contract.SERVICE_VAR,
         "parent_check_s": wait["interval"].default, "parent_misses": wait["misses"].default,
         "tool_timeout_s": tools.TIMEOUT,
@@ -403,6 +404,11 @@ async def start_task(request):
     with_context, history = body.get("context", True), body.get("history", context.EXCHANGES)
     if not isinstance(with_context, bool) or isinstance(history, bool) or not isinstance(history, int) or not 0 <= history <= context.MAX_HISTORY:
         return error(f'"context" is true or false and "history" a whole number from 0 to {context.MAX_HISTORY}', 400)
+    debug = body.get("debug", False)
+    if not isinstance(debug, bool):
+        return error('"debug" is true or false', 400)
+    try: held = guards.from_dict(body.get("guardrails"))
+    except ValueError as e: return error(str(e), 400)
     target = agents().get(port)
     if target is None or target.get("parent_port"):
         return error("that is not a running top-level agent", 404)        # no sub-agents, no arbitrary ports
@@ -410,7 +416,7 @@ async def start_task(request):
     rules = RUNS.session.rules()
     if skills.get(role).spawnable and not rules.allows_role(role):          # (entry-point roles such as lead are not governed by the lists)
         return error(f"the session's skillset {rules.name!r} does not allow the {role} agent", 403)
-    run = RUNS.start(f"http://127.0.0.1:{port}", role, text, with_context, history)
+    run = RUNS.start(f"http://127.0.0.1:{port}", role, text, with_context, history, debug, held)
     return JSONResponse({"id": run.id}, status_code=201)
 
 async def answer_task(request):
@@ -427,6 +433,22 @@ async def answer_task(request):
 
 async def get_session(request):
     return JSONResponse(RUNS.session.snapshot())
+
+async def get_debug(request):
+    """The debug records of one task of the current session, from number `from` on (the page adds to what it has). `id` is the
+    task's id, or `latest` for the newest task that has records."""
+    wanted = request.path_params["id"]
+    steps = [s for s in RUNS.session.steps if s["type"] == "debug"]
+    step = steps[-1] if wanted == "latest" and steps else next((s for s in steps if s["task_id"] == wanted), None)
+    if step is None:
+        return error("there are no debug records for that task in this session", 404)
+    try: start = max(int(request.query_params.get("from", "0")), 0)
+    except ValueError: return error('"from" is a number', 400)
+    task = RUNS.session.find(step["task_id"], "input") or {}
+    run = RUNS.get(step["task_id"])
+    return JSONResponse({"id": step["task_id"], "role": step["role"], "text": task.get("text", ""), "full": bool(step.get("full")),
+                         "state": run.state if run else None, "total": len(step["records"]), "records": step["records"][start:]},
+                        headers={"Cache-Control": "no-store"})
 
 def attachment(text, media_type, extension):
     filename = quote(f"{RUNS.session.name}.{extension}")        # the name may hold letters outside ASCII
@@ -564,8 +586,8 @@ async def set_session_skillset(request):
 # The page itself is static files in the `webui` package (index.html, style.css, ES modules). Only the names listed here are
 # served, never a path taken from the request, so there is nothing to traverse; tests/test_monitor.py checks the list is
 # the whole folder. The headers keep the page to its own scripts: nothing inline, so text an agent produces cannot run.
-PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/interfaces": "interfaces.html", "/setup": "setup.html", "/mcp": "mcp.html"}          # the pages (each has the menu, see webui/menu.js)
-STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "mcp.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "setup.js", "skills.js", "skillsets.js", "style.css", "workers.js")
+PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/debug": "debug.html", "/interfaces": "interfaces.html", "/setup": "setup.html", "/mcp": "mcp.html"}          # the pages (each has the menu, see webui/menu.js)
+STATIC = ("api.js", "agents.js", "app.js", "debug.js", "session.js", "dom.js", "interfaces.js", "mcp.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "setup.js", "skills.js", "skillsets.js", "style.css", "workers.js")
 MEDIA = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
 WEBUI = Path(webui.__file__).parent
 PAGE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
@@ -614,6 +636,7 @@ app = Starlette(routes=[
     Route("/api/tasks", local_only(start_task, write=True), methods=["POST"]),
     Route("/api/tasks/{id}/answer", local_only(answer_task, write=True), methods=["POST"]),
     Route("/api/session", local_only(get_session)),
+    Route("/api/session/debug/{id}", local_only(get_debug)),
     Route("/api/session.md", local_only(download_markdown)),
     Route("/api/session.json", local_only(download_json)),
     Route("/api/session/name", local_only(rename_session, write=True), methods=["POST"]),

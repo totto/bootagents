@@ -12,11 +12,18 @@ class PlainAgent(Agent):
     about = agents.about("plain")
     declares = properties.Plain                 # what it needs and accepts, with the defaults
 
+    def check_guards(self, job):
+        super().check_guards(job)
+        t = tools.resolve_handler(skills.get(self.role).handler)
+        for name, marked, does in (("read_only", t.writes, "changes data"), ("no_network", t.network, "uses the network")):
+            if job.guards.get(name) and marked:
+                raise PermissionError(f"the guardrail {name} ({self.held_by(job, name)}) does not allow {t.name}, which {does}")
+
     async def work(self, job, up):
         s = skills.get(self.role)
         t = tools.resolve_handler(s.handler)
         await self.say(up, f"running {s.handler}")
         args = tools.args_from_task(t, job.task.text)
         out = await tools.run(t, args)
-        trace.write(self.role, job.task.id, "tool", name=t.name, input=args, output=out, error=False)
+        await self.note(job, up, "tool", name=t.name, input=args, output=out, error=False)
         return Done(out)

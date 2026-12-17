@@ -121,7 +121,7 @@ def _tool(definition: dict, tool: str, saved: dict) -> Tool:
     writes = saved["access"] == "write"
     note = " It changes data: the human is asked to approve each call before it is made." if writes else ""
     return Tool(f"{server}__{tool}", f"From the outside server {server}.{note} {description}", model_schema(saved["input_schema"]),
-                call, (key_name,) if key_name else (), approval=writes)
+                call, (key_name,) if key_name else (), approval=writes, writes=writes, network=True)
 
 
 def question(name: str, arguments: dict) -> str:

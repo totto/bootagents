@@ -18,7 +18,7 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-@tool("note_add", "Store a new note in the database and return it.", _TEXT)
+@tool("note_add", "Store a new note in the database and return it.", _TEXT, writes=True)
 def note_add(text):
     with closing(_connect()) as db, db:
         cur = db.execute("INSERT INTO notes (text) VALUES (?)", (text,))
@@ -26,7 +26,8 @@ def note_add(text):
 
 
 @tool("note_update", "Change the text of an existing note and return the updated note.",
-      {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]})
+      {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]},
+      writes=True)
 def note_update(id, text):
     with closing(_connect()) as db, db:
         if db.execute("UPDATE notes SET text = ? WHERE id = ?", (text, id)).rowcount == 0:

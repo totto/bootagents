@@ -14,6 +14,7 @@ import {loadSkillsets} from './skillsets.js';
 import {loadSaved} from './saved.js';
 import {loadSessions} from './sessions.js';
 import {refreshRun} from './run.js';
+import {refreshDebug} from './debug.js';
 import {loadInterfaces} from './interfaces.js';
 import {loadSetup} from './setup.js';
 import {initMcp} from './mcp.js';
@@ -56,6 +57,7 @@ if ($('skillsets')) every(loadSkillsets, 5000);       // the files can change on
 if ($('sessionlist')) every(loadSessions, 3000);
 if ($('savedskillsets')) every(loadSaved, 5000);
 if ($('runview')) every(refreshRun, 1000);             // a run is live
+if ($('debugview')) every(refreshDebug, 1000);         // records arrive as the agents work
 if ($('interfaces')) loadInterfaces();             // the definitions are files, so they are read once, not polled
 
 if ($('doc')) {

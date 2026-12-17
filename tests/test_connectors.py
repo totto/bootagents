@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import skills
+from functions import request as requests
 from functions import api, connectors, env, requirements, setup, skillset as ss, stores, vault, web
 from functions.connectors import ConnectorError
 from functions.core.api_agent import APIAgent
@@ -336,6 +337,7 @@ def run_task(monkeypatch, cls, role, sk, call) -> str:
     for name in ("parent_id_of", "brief_of", "service_of"):
         monkeypatch.setattr(f"functions.core.agent.{name}", lambda m: "")
     monkeypatch.setattr("functions.core.agent.skillset_of", lambda m: ss.from_wire(sk.to_wire()) if sk else None)
+    monkeypatch.setattr("functions.core.agent.request_of", lambda m: requests.DEFAULT)
     asyncio.run(cls(role, 0).execute(Context(), Events()))
     parts = [p for m in up.sent if m is not None for p in (m if isinstance(m, list) else m.parts)]
     return "\n".join(p.text for p in parts)

@@ -69,7 +69,7 @@ from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
-from functions import env, params as parameters, properties, refs, results, sql, vault, web, api, stores
+from functions import env, guards, params as parameters, properties, refs, results, sql, vault, web, api, stores
 from functions.task import DEFAULT_ROUNDS, MAX_ROUNDS
 
 FALLBACK = "generalist"
@@ -134,6 +134,15 @@ class Skill:
     store: str = ""                 # files agents: the kind of store
     files: tuple[str, ...] = ()     # files agents: the files they read (names or paths, with wildcards)
     within: tuple = ()              # files agents: the `files` of the roles this one narrows; a file must be in every group
+    # the role's own guardrails (functions.guards); None / False: it sets none
+    max_seconds: int | None = None  # how long one task may take
+    read_only: bool = False         # nothing that changes data is offered or run
+    no_network: bool = False        # no MCP server and no function that uses the network
+    max_tokens: int | None = None   # llm agents: the tokens one task may use
+    max_steps: int | None = None    # llm agents: the model turns one task may take
+    max_depth: int | None = None    # loop agents: how deep sub-agents may nest
+    max_children: int | None = None # loop agents: sub-agents at a time
+    max_agents: int | None = None   # loop agents: sub-agents one task may start
     absent: tuple = ()              # (property, name): references to names that are not in .env (the role is not ready)
     problems: tuple = ()            # values that do not fit (the role is not ready)
 
@@ -277,6 +286,11 @@ def parse(text: str) -> Skill:
         if limit:
             extra["max_result_tokens"] = _number("max_result_tokens", limit, properties.MAX_RESULT_TOKENS)
         extra.update(llm_model=model, llm_key=secret("llm_key"))
+    for name in guards.ROLE_GUARDS:
+        if meta.get(name) and name in supported:
+            written = literal(name)
+            if name not in used:
+                extra[name] = _guard(name, written)
     if meta.get("mcp"):
         raise ValueError("write one mcp.<server>: tool, tool line per server")
     if attached := {k[len(MCP):]: v for k, v in meta.items() if k.startswith(MCP) and v}:
@@ -302,7 +316,7 @@ MODEL_KINDS = properties.owners("llm_key")          # the kinds that call a mode
 # the order values are applied in: the sites before the endpoint that replaces them, the endpoint before its header
 _ORDER = ("tools", "database", "connection", "table", "sites", "max_requests", "max_rounds", "endpoint", "auth_header",
           "auth", "auth_name", "auth_user", "operations", "files", "max_bytes", "credentials", "llm_model", "llm_key",
-          "max_result_tokens")
+          "max_result_tokens", *guards.ROLE_GUARDS)
 _CLOSED = {"tools": {"keep_tools": ()}, "database": {"database": ""}, "sites": {"sites": ()}, "endpoint": {"endpoint": "", "sites": ()},
            "credentials": {"credentials": ()}, "operations": {"operations": ()},
            "files": {"files": ()}}                        # what an unreadable value leaves (the role is refused anyway)
@@ -317,6 +331,26 @@ def _number(prop: str, value, top: int) -> int:
         value = int(value.strip())
     if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= top:
         raise ValueError(f"{prop} must be a number from 1 to {top}")
+    return value
+
+
+def _flag(prop: str, value) -> bool:
+    if isinstance(value, str) and value.strip().lower() in ("yes", "true", "no", "false"):
+        return value.strip().lower() in ("yes", "true")
+    if not isinstance(value, bool):
+        raise ValueError(f"{prop} is yes or no")
+    return value
+
+
+def _guard(prop: str, value):
+    """A guardrail a role states, checked by its form."""
+    guard = properties.ALL_GUARDS[prop]
+    if guard.form == properties.FLAG:
+        return _flag(prop, value)
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if not isinstance(value, int) or isinstance(value, bool) or not guard.least <= value <= guards.MAX_NUMBER:
+        raise ValueError(f"{prop} must be a number from {guard.least}")
     return value
 
 
@@ -356,6 +390,17 @@ def _change(s: Skill, prop: str, value, narrow: str) -> dict:
         if narrow == "strict" and number > have:
             raise ValueError(f"{prop} must be from 1 to {have} (what {s.name} may)")
         return {prop: min(number, have) if narrow == "lower" else number}
+    if prop in guards.ROLE_GUARDS:                   # a guardrail only gets tighter, from whatever level
+        checked, have = _guard(prop, value), getattr(s, prop)
+        if isinstance(checked, bool):
+            if narrow == "strict" and have and not checked:
+                raise ValueError(f"{prop} cannot be turned off: {s.name} has it")
+            return {prop: checked or (bool(have) and bool(narrow))}
+        if have is None or not narrow:
+            return {prop: checked}
+        if narrow == "strict" and checked > have:
+            raise ValueError(f"{prop} must be at most {have} (what {s.name} may)")
+        return {prop: min(checked, have)}
     if prop == "max_result_tokens":                  # a size, not a permission: a skillset may set it higher or lower
         return {prop: _number(prop, value, properties.MAX_RESULT_TOKENS)}
     if prop == "endpoint":
@@ -742,7 +787,9 @@ def normalize_def(d) -> dict:
                 raise ValueError("operations is a list of names, or an object of name and GET line")
         elif k not in _REFS and k not in ("notes",) and refs.is_ref(v):
             out[k] = v.strip()
-        elif k in ("max_requests", "max_rounds", "max_bytes", "max_result_tokens"):
+        elif k in properties.ALL_GUARDS and properties.ALL_GUARDS[k].form == properties.FLAG and k in guards.ROLE_GUARDS:
+            out[k] = _flag(k, v)
+        elif k in ("max_requests", "max_rounds", "max_bytes", "max_result_tokens") or k in guards.ROLE_GUARDS:
             if isinstance(v, str) and v.strip().isdigit(): v = int(v.strip())
             if not isinstance(v, int) or isinstance(v, bool):
                 raise ValueError(f"{k} must be a whole number")

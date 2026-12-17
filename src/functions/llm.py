@@ -12,6 +12,8 @@ Offline stand-in rules (it is scripted, not intelligent):
     (one generalist per part; write  role -> task  to pick a catalog role, e.g.  word_counter -> some text);
   - a task containing  [use: tool_name {"json": "args"}]  calls that tool (if the agent has it);
   - a task that asks to pick/choose/suggest makes the agent ask the user once (if it may ask at all);
+  - a task containing  {ask-caller: question}  makes a sub-agent ask the agent that started it, and  {answer-caller: text}
+    in that agent's own task is what it answers (without it, it has nothing);
   - the context agent answers with the goal and the latest event read from its input (functions.context.offline_summary);
   - otherwise it answers with a line saying what it was asked."""
 import hashlib, json, os, re, random, asyncio, time, uuid
@@ -31,6 +33,10 @@ CUT = ("max_tokens", "model_context_window_exceeded")      # stop reasons that m
 LEAD = "lead"
 SPAWN = "spawn_subagents"
 ASK = "ask_user"
+ASK_CALLER = "ask_caller"                # a sub-agent's question to the agent that started it, which goes no further
+ANSWER_SUB = "answer_subagent"           # a loop agent's answer to such a question
+ALWAYS = (ASK, ASK_CALLER, SPAWN, ANSWER_SUB)       # not tools of the role: asking and delegating have rules of their own
+NOTHING = "The caller has nothing to add: go on with what you have."
 DESIGNER = "skillset_designer"           # the role that drafts a skillset from a description (functions.skillset_draft)
 
 
@@ -60,7 +66,8 @@ def spawn_tool(roles=None) -> dict:
                        "and works in parallel; you get all their results back, whole. Use 1-4. Only split when the parts "
                        "are genuinely independent. Use their results as input and compress them into your answer. Only when "
                        "the task asks for a sub-agent's result unchanged, write {{result:NAME}} with the name from its ## "
-                       "heading instead of retyping it.",
+                       "heading instead of retyping it. A sub-agent may ask you a question before it is done: you then get the "
+                       "question instead of the results, and answer it with answer_subagent.",
         "input_schema": {"type": "object", "properties": {"subagents": {"type": "array", "minItems": 1, "maxItems": MAX_SUBAGENTS,
             "items": {"type": "object", "properties": {
                 "role": {"type": "string", "enum": skills.spawnable_names(roles), "description": "which catalog role runs this part"},
@@ -72,7 +79,18 @@ ASK_TOOL = {"name": ASK, "description": "Ask the human ONE short clarifying ques
             "without it. Do not ask if a reasonable assumption would do.",
             "input_schema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}
 
-def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str = "", skillset=None) -> str:
+ASK_CALLER_TOOL = {"name": ASK_CALLER, "description": "Ask the agent that gave you this task ONE short follow-up question, when it "
+                   "may know something you need that the task does not say. It answers with what it has, or that it has nothing.",
+                   "input_schema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}
+
+ANSWER_TOOL = {"name": ANSWER_SUB, "description": "Answer the question a sub-agent asked you, so that it can finish. Give what you "
+               "know that helps; leave `answer` out if you have nothing to add. The result is what your sub-agents return, or "
+               "the next question.",
+               "input_schema": {"type": "object", "properties": {"role": {"type": "string", "description": "who asked"},
+                                                                  "answer": {"type": "string"}}, "required": ["role"]}}
+
+def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str = "", skillset=None,
+                  can_ask_caller: bool = False) -> str:
     """The role's skill instructions, plus the catalog and delegation rules when the agent may start sub-agents, and what
     came before the task (the earlier exchanges with the human) when the caller sent that. A skillset narrows the catalog
     to the roles it allows and adds its own text."""
@@ -119,7 +137,17 @@ def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str =
         s += f"\n\nThe result you return must be {size}."
     else:
         s += "\n\nWhen you answer directly, be concise (under 120 words)."
+    if can_ask_caller:
+        s += (" If something the agent that gave you the task may know is missing, call ask_caller"
+              + ("; ask_user is for what only the human knows." if can_ask else "."))
+        return s
     return s + (" If essential information is missing, call ask_user." if can_ask else "")
+
+
+def prompt_for(role: str, tools: list[dict], brief: str = "", skillset=None) -> str:
+    """The system prompt of a call that offers these tools."""
+    names = {t["name"] for t in tools}
+    return system_prompt(role, SPAWN in names, ASK in names, brief, skillset, ASK_CALLER in names)
 
 def subagent_list(value) -> list[dict]:
     """The `subagents` argument of a spawn call as a list of {"role", "task"}. A model sometimes sends the array as JSON text, or an
@@ -198,9 +226,7 @@ async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = 
     works from the task alone); skillset (functions.skillset), when the session has one, narrows the roles in the prompt
     and adds its text (the tools and the spawn roles it allows are already in `tools`). `max_tokens` caps the answer."""
     if live(role):
-        can_spawn = any(t["name"] == SPAWN for t in tools)
-        can_ask = any(t["name"] == ASK for t in tools)
-        system = system_prompt(role, can_spawn, can_ask, brief, skillset)
+        system = prompt_for(role, tools, brief, skillset)
         kw = dict(model=model(role), max_tokens=max_tokens, system=system, messages=messages)
         if CACHE: kw.update(system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}], messages=cached_view(messages))
         if tools: kw["tools"] = tools
@@ -280,9 +306,16 @@ async def _offline_chat(role: str, messages: list[dict], tools: list[dict]) -> T
     if results:                                                     # the tools ran: finish
         called = {b["id"]: b for m in messages if m["role"] == "assistant" for b in m["content"] if b["type"] == "tool_use"}
         call, content = called[results[-1]["tool_use_id"]], results[-1]["content"]
+        if call["name"] in (SPAWN, ANSWER_SUB) and ANSWER_SUB in names and (who := re.match(r"\[(\w+)\] asks you: ", content)):
+            answer = re.search(r"\{answer-caller:([^}]*)\}", task)
+            return _call_turn(ANSWER_SUB, {"role": who.group(1), **({"answer": answer.group(1).strip()} if answer else {})})
+        if call["name"] == ANSWER_SUB:
+            return _text_turn(f"Combined the sub-agent reports for: {task}\n\n{content}")
         if call["name"] == SPAWN:
             return _text_turn(f"Combined {len(call['input']['subagents'])} sub-agent reports for: {task}\n\n{content}")
         await asyncio.sleep(random.uniform(1, 3))
+        if call["name"] == ASK_CALLER:
+            return _text_turn(f"(offline stand-in) {role} finished: {task[:70]} (caller said: {content!r})")
         extra = f" (user said: {content!r})" if call["name"] == ASK else f" (tool {call['name']} returned: {content[:80]})"
         return _text_turn(f"(offline stand-in) {role} finished: {task[:70]}{extra}")
     if SPAWN in names:
@@ -303,6 +336,8 @@ async def _offline_chat(role: str, messages: list[dict], tools: list[dict]) -> T
                 else:
                     subagents.append({"role": "generalist", "task": p})
             return _call_turn(SPAWN, {"subagents": unique_roles(subagents)})
+    if ASK_CALLER in names and (asked := re.search(r"\{ask-caller:([^}]*)\}", task)):
+        return _call_turn(ASK_CALLER, {"question": asked.group(1).strip()})
     m = re.search(r"\[use:\s*(\w+)\s*(\{.*\})?\s*\]", task)
     if m and m.group(1) in names:
         return _call_turn(m.group(1), json.loads(m.group(2) or "{}"))

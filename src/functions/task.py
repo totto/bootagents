@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from google.protobuf.json_format import MessageToDict
 
 from functions import properties
+from functions import request as requests
 from functions import skillset as skillsets
 
 MAX_DEPTH = 2        # the root agent is depth 0; an agent at MAX_DEPTH cannot spawn
@@ -19,6 +20,9 @@ DEFAULT_ROUNDS = properties.DEFAULT_ROUNDS   # rounds a repeat role runs when it
 SERVICE_VAR = "BOOTAGENTS_SERVICE_ID"     # names the service this stack runs for; set in .env or the environment
 SERVICE_KEY = "service_id"                # the metadata key it travels under, on every message between agents
 SKILLSET_KEY = "skillset"                 # the metadata key a session's skillset travels under, with each task sent down
+REQUEST_KEY = "request"                   # the metadata key the task request travels under, with each task sent down
+DEBUG_KEY = "debug"                       # marks a status update that carries a debug record, not a log line
+ASK_KEY = "ask"                           # on a question: "caller" when it is for the agent above and goes no further
 SERVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}")
 
 
@@ -41,6 +45,7 @@ class Task:
     brief: str = ""                 # what the caller says came before (earlier tasks and results); "" if nothing
     service_id: str = ""            # the service this task belongs to; it follows the task into every message about it
     skillset: "skillsets.Skillset | None" = None   # the rules in force for this task (None: the whole catalog); see functions.skillset
+    request: "requests.Request" = requests.DEFAULT   # what the sender asks of every agent of the task (debug, guardrails)
 
     @property
     def can_spawn(self) -> bool:
@@ -121,6 +126,19 @@ def skillset_of(message):
     receiver must then refuse the task, never run it without the rules."""
     found = MessageToDict(message.metadata).get(SKILLSET_KEY)
     return None if found is None else skillsets.from_wire(found)
+
+
+def with_request(message, request):
+    """Stamp a task request onto a task going down (nothing if it asks for nothing)."""
+    if request is not None and not request.is_default: message.metadata.update({REQUEST_KEY: request.to_wire()})
+    return message
+
+
+def request_of(message):
+    """The task request a message carries (the default one if none). ValueError if it has one that is not valid: the
+    receiver must then refuse the task."""
+    found = MessageToDict(message.metadata).get(REQUEST_KEY)
+    return requests.DEFAULT if found is None else requests.from_wire(found)
 
 
 def with_brief(message, brief: str):

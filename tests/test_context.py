@@ -86,8 +86,9 @@ def test_the_context_skill_is_a_standing_llm_role_that_loop_agents_do_not_start(
 
 
 def test_the_context_agent_is_not_offered_the_ask_tool_but_other_llm_agents_are():
-    class T: skillset = None                                                           # no skillset: nothing is filtered
-    class J: asks = 0; task = T()                                                      # tool_specs needs the job's ask count and rules
+    from functions.guards import NONE
+    class T: skillset = None; parent_id = None                                                           # no skillset: nothing is filtered
+    class J: asks = 0; task = T(); guards = NONE; asked_by_sub = False                 # what tool_specs reads of a job
     assert ContextAgent("context", 1).tool_specs(J()) == []
     assert [t["name"] for t in LLMAgent("critic", 1).tool_specs(J())] == [llm.ASK, "attach_file"]
     assert ContextAgent.can_ask is False and LLMAgent.can_ask is True

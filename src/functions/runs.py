@@ -8,7 +8,8 @@ import asyncio, time, uuid
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 from a2a.types import TaskState
-from functions import context
+from functions import context, guards
+from functions.request import Request
 from functions.session import Session
 from functions.serve import send_task
 
@@ -38,6 +39,7 @@ class Run:
     lines_total: int = 0                      # log lines received, and how many of them the last context summary covered
     lines_seen: int = 0
     summary_task: asyncio.Task | None = None  # the newest context summary in progress (each waits for the one before it)
+    request: Request = field(default_factory=Request)   # what was asked of every agent of the task (debug, guardrails)
 
     @property
     def finished(self) -> bool:
@@ -46,7 +48,8 @@ class Run:
     def snapshot(self) -> dict:
         return dict(id=self.id, role=self.role, text=self.text, state=self.state,
                     logs=self.logs[-MAX_LOG_LINES:], question=self.question, asked=self.asked, result=self.result, tokens=self.tokens,
-                    secs=round((self.ended or time.time()) - self.started, 1))
+                    secs=round((self.ended or time.time()) - self.started, 1),
+                    debug=self.request.debug, guardrails=self.request.guardrails.to_dict())
 
 
 class Runs:
@@ -59,15 +62,18 @@ class Runs:
         # Without one no context steps are added.
         self.summarizer = summarizer
 
-    def start(self, url: str, role: str, text: str, with_context: bool = True, history: int = context.EXCHANGES) -> Run:
+    def start(self, url: str, role: str, text: str, with_context: bool = True, history: int = context.EXCHANGES,
+              debug: bool = False, guardrails: guards.Guards = guards.NONE) -> Run:
         """Send `text` to the agent at `url` in the background; must be called from a running event loop.
         Unless `with_context` is false the agent gets the session's earlier tasks and results with the task, so "make it a CSV"
         means something: the running summary and the last `history` completed tasks (0: the summary alone). The session itself
-        shows only what was typed. A new session starts a new conversation."""
+        shows only what was typed. A new session starts a new conversation.
+        With `debug` every agent sends a record of what it does, kept in the session; `guardrails` (functions.guards) hold this
+        task and everything started for it."""
         self.drop_old()
         brief = context.brief(*self.session.earlier(limit=history)) if with_context else ""
-        run = Run(id=uuid.uuid4().hex[:12], url=url, role=role, text=text, brief=brief)
-        self.session.start(run.id, role, text)
+        run = Run(id=uuid.uuid4().hex[:12], url=url, role=role, text=text, brief=brief, request=Request(debug, guardrails))
+        self.session.start(run.id, role, text, debug, guardrails.to_dict())
         self.runs[run.id] = run
         run.task = asyncio.create_task(self.drive(run))
         self.milestone(run, "input", f"the task was sent to the {role} agent")
@@ -138,9 +144,13 @@ class Runs:
                 return answer
             finally: run.reply, run.question, run.state = None, None, "running"
 
+        def on_debug(record):
+            self.session.debug(run.id, record)
+
         media_type, attachments = None, []
         try:
-            r = await send_task(run.url, run.text, on_status=on_status, ask=ask, brief=run.brief,
+            asked = {} if run.request.is_default else {"request": run.request, "on_debug": on_debug}
+            r = await send_task(run.url, run.text, on_status=on_status, ask=ask, brief=run.brief, **asked,
                                 service=self.session.settings.get("service_id") or None,   # the session's service id goes with every message
                                 skillset=self.session.rules())                             # and the rules of its skillset with every task
             run.agent_task_id = r.get("task_id")

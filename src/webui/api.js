@@ -37,9 +37,10 @@ export const getSessions = () => get('api/sessions');      // the saved sessions
 export const sessionFileUrl = (name, kind) => name ? `api/sessions/${encodeURIComponent(name)}/${kind}` : `api/session.${kind}`;   // kind: md | json; null = the current session
 export const attachmentUrl = file => `api/session/attachments/${encodeURIComponent(file)}`;   // a file of a result of the current session
 export const openSession = name => post('api/session/open', {name});   // make a saved session the current one (409 while a task runs)
-export const getSession = () => get('api/session');      // {name, file, steps: [input, log, result, context ...]}
+export const getSession = () => get('api/session');      // {name, file, steps: [input, log, result, context, debug (counted) ...]}
+export const getDebug = (id, from = 0) => get(`api/session/debug/${encodeURIComponent(id)}?from=${from}`);   // {id, role, records, total, state, full}
 
-export const sendTask = (port, text, options = {}) => post('api/tasks', {port, text, ...options});   // options: {context: bool, history: number}
+export const sendTask = (port, text, options = {}) => post('api/tasks', {port, text, ...options});   // options: {context: bool, history: number, debug: bool, guardrails: {}}
 export const answerTask = (id, text, asked) => post(`api/tasks/${encodeURIComponent(id)}/answer`, {text, asked});
 export const renameSession = name => post('api/session/name', {name});
 export const newSession = (name, skillset) => post('api/session/new', {...(name ? {name} : {}), ...(skillset ? {skillset} : {})});

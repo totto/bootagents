@@ -45,21 +45,24 @@ class Tool:
     fn: Callable
     credentials: tuple[str, ...] = ()       # names of the credentials the function reads with vault.get (never in the spec)
     approval: bool = False                  # it changes data: the human approves each call first (LLMAgent.approval)
+    writes: bool = False                    # it changes data: the guardrail read_only keeps it from being run
+    network: bool = False                   # it uses the network: the guardrail no_network does the same
 
     def spec(self) -> dict:
         """The tool as the LLM API wants it. It has no credential field: the model can neither give nor ask for a value."""
         return {"name": self.name, "description": self.description, "input_schema": self.schema}
 
 
-def tool(name: str, description: str, schema: dict | None = None, credentials=()):
-    """Decorator: register a function under `name`."""
+def tool(name: str, description: str, schema: dict | None = None, credentials=(), writes=False, network=False):
+    """Decorator: register a function under `name`. Say `writes=True` for one that changes data and `network=True` for one that
+    reaches another system: the guardrails read_only and no_network go by these marks."""
     schema = schema or {"type": "object", "properties": {}}
     credentials = vault.check_names(credentials)
     def register(fn):
         old = _REGISTRY.get(name)
         if old and (old.fn.__module__, old.fn.__qualname__) != (fn.__module__, fn.__qualname__):
             raise ValueError(f"tool {name!r} is already registered by {old.fn.__module__}.{old.fn.__qualname__}")
-        fn.tool = _REGISTRY[name] = Tool(name, description, schema, fn, credentials)
+        fn.tool = _REGISTRY[name] = Tool(name, description, schema, fn, credentials, writes=writes, network=network)
         return fn
     return register
 

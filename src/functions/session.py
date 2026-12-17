@@ -34,8 +34,10 @@ from functions import task as task_module
 from functions.env import WORKS_VAR, works_dir               # works_dir lives in env (skillsets and skills need it too)
 from functions import tokens as token_counts
 
-MAX_FILE = 20_000_000                                 # a saved session larger than this is not opened
+MAX_FILE = 100_000_000                                # a saved session larger than this is not opened
 MAX_LINES = 300                                       # log lines kept per task
+DEBUG_ROOM = MAX_FILE - 2_000_000                     # debug records are stored up to here: the rest is for logs and results
+SAVE_EVERY = 1.0                                      # seconds: how often a session with debug records is rewritten
 NAME = re.compile(r"^\w[\w .-]{0,79}$")               # letters (any language), digits, _ space . -
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
@@ -62,6 +64,15 @@ def line_text(line: dict) -> str:
     return line["text"] if line["kind"] == "log" else f"{line['kind']}: {line['text']}"
 
 
+def record_lines(record: dict) -> list[str]:
+    """One debug record as Markdown: who did what, then everything the record holds."""
+    data = {k: v for k, v in record.items() if k not in ("time", "role", "task", "event")}
+    clock = record.get("time")
+    when = time.strftime("%H:%M:%S", time.localtime(clock)) if isinstance(clock, (int, float)) else ""
+    return [f"**{record.get('role')}** {record.get('event')} · task {record.get('task')} {when}".rstrip(), "",
+            quote(json.dumps(data, indent=2, ensure_ascii=False, default=str)), ""]
+
+
 class Session:
     def __init__(self, store: Path | None = None, name: str | None = None, skillset_name: str | None = None):
         self.store = Path(store) if store else None
@@ -71,6 +82,9 @@ class Session:
         self.error: str | None = None                 # why the last save failed, if it did
         self.blobs: dict[str, bytes] = {}             # the attachments of a session without a store (in memory only)
         self.files_at: Path | None = None             # where the files of a session being shown are (see view)
+        self.written = 0                              # the size of the file as it was last saved,
+        self.added = 0                                # what debug records have added to it since,
+        self.saved_at = 0.0                           # and when that was
 
     @staticmethod
     def fresh_settings(skillset_name: str | None = None) -> dict:
@@ -132,15 +146,44 @@ class Session:
             tmp.write_text(json.dumps(self.to_json(), indent=2, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, path)
             self.error = None
+            self.written, self.added, self.saved_at = path.stat().st_size, 0, time.time()
         except OSError as e:                                          # a full disk must not stop the runs
             self.error = f"could not save: {e}"
 
+    def save_soon(self) -> None:
+        """Save, but not more than once in SAVE_EVERY seconds: with debug records the file is large and changes all the time.
+        A question, a result and every other change still saves at once, and takes along what was held back."""
+        if time.time() - self.saved_at >= SAVE_EVERY:
+            self.save()
+
     # --- changing the session
-    def start(self, task_id: str, role: str, text: str) -> None:
-        """A task was sent: add its input and an empty log."""
-        self.steps += [dict(type="input", task_id=task_id, role=role, at=time.time(), text=text),
+    def start(self, task_id: str, role: str, text: str, debug: bool = False, guardrails: dict | None = None) -> None:
+        """A task was sent: add its input (with the guardrails sent with it) and an empty log, and with `debug` an empty list
+        for the records of what its agents do."""
+        self.steps += [dict(type="input", task_id=task_id, role=role, at=time.time(), text=text,
+                            **({"debug": True} if debug else {}), **({"guardrails": guardrails} if guardrails else {})),
                        dict(type="log", task_id=task_id, role=role, lines=[])]
+        if debug:
+            self.steps.append(dict(type="debug", task_id=task_id, role=role, records=[]))
         self.save()
+
+    def debug(self, task_id: str, record: dict) -> None:
+        """Add one debug record of a task. One that would make the file too large to open again is not stored, and the log
+        says so (once)."""
+        step = self.find(task_id, "debug")
+        if step is None or step.get("full"):
+            return
+        shown = json.dumps(record, indent=2, ensure_ascii=False, default=str)
+        size = len(shown.encode("utf-8")) + 10 * (shown.count("\n") + 1)          # indented further inside the file
+        if self.written + self.added + size > DEBUG_ROOM:
+            step["full"] = True
+            self.log(task_id, f"debug records of this task are not all stored from here on: the session file would pass "
+                              f"{MAX_FILE // 1_000_000} MB")
+            self.save()
+            return
+        step["records"].append(record)
+        self.added += size
+        self.save_soon()
 
     def find(self, task_id: str, type: str) -> dict | None:
         return next((s for s in self.steps if s["task_id"] == task_id and s["type"] == type), None)
@@ -150,13 +193,14 @@ class Session:
         step = self.find(task_id, "log")
         if step is None or not text or self.find(task_id, "result"):
             return
+        busy = kind == "log" and self.find(task_id, "debug") is not None
         last = step["lines"][-1] if step["lines"] else None
         if kind != "log" and last and last["kind"] == "log" and last["text"] == text:
             last["kind"] = kind                           # the agent's own log line already says it: mark it, do not repeat it
         else:
             step["lines"].append(dict(at=time.time(), kind=kind, text=text))
             del step["lines"][:-MAX_LINES]
-        self.save()
+        self.save_soon() if busy else self.save()
 
     def finish(self, task_id: str, text: str, ok: bool = True, secs: float | None = None, agent_task_id: str | None = None,
                tokens: dict | None = None, media_type: str | None = None, attachments=()) -> None:
@@ -298,7 +342,9 @@ class Session:
             raise ValueError(f"the session file cannot be read: {e}") from None
         steps = doc.get("steps") if isinstance(doc, dict) else None
         if not isinstance(steps, list) or not all(isinstance(s, dict) and isinstance(s.get("task_id"), str) and s.get("type") in
-                                                  ("input", "log", "result", "context")
+                                                  ("input", "log", "result", "context", "debug")
+                                                  and isinstance(s.get("records", []), list)
+                                                  and all(isinstance(r, dict) for r in s.get("records", []))
                                                   and isinstance(s.get("attachments", []), list)
                                                   and all(isinstance(a, dict) for a in s.get("attachments", [])) for s in steps):
             raise ValueError("the file is not a session")
@@ -350,9 +396,12 @@ class Session:
         return {"name": self.name, "settings": self.settings, "steps": self.steps}
 
     def snapshot(self) -> dict:
-        """What the page gets: the session plus where it is saved (None until something has been saved) and any save error."""
+        """What the page gets: the session plus where it is saved (None until something has been saved) and any save error.
+        Debug records are only counted here: the page asks for them by task (they are large, and it polls this every second)."""
         path = self.path()
-        return {**self.to_json(), "file": str(path) if path and path.exists() else None, "error": self.error}
+        steps = [{**{k: v for k, v in s.items() if k != "records"}, "count": len(s["records"])} if s["type"] == "debug" else s
+                 for s in self.steps]
+        return {**self.to_json(), "steps": steps, "file": str(path) if path and path.exists() else None, "error": self.error}
 
     def markdown(self) -> str:
         groups: dict[str, dict] = {}                                  # by task, in the order the tasks were sent
@@ -370,6 +419,8 @@ class Session:
             out += [f"Skillset: {ruled}", ""]
         for task_id, g in groups.items():
             out += [f"## Task {task_id} → {g['input']['role']}", "", "### Input", "", quote(g["input"]["text"]), ""]
+            if held := g["input"].get("guardrails"):
+                out += ["### Guardrails", "", quote(json.dumps(held, ensure_ascii=False)), ""]
             if g["log"]["lines"]:
                 out += ["### Log", "", quote("\n".join(line_text(line) for line in g["log"]["lines"])), ""]
             if "result" in g:
@@ -383,4 +434,6 @@ class Session:
                     out += ["### Tokens", "", *shown, ""]
             for c in g["context"]:
                 out += [f"### Context after {c['after']}", "", quote(c["text"]), ""]
+            if records := g.get("debug", {}).get("records"):
+                out += ["### Debug", "", *[line for record in records for line in record_lines(record)]]
         return "\n".join(out)
