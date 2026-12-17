@@ -1,7 +1,7 @@
 """Tiny helper: host an AgentExecutor as an A2A server (JSON-RPC over HTTP)."""
 import os, time, json, asyncio, atexit, contextlib, collections
 import uvicorn
-from functions import ports, request as requests, results, tokens
+from functions import auth, ports, request as requests, results, tokens
 from functions.registry import REG
 from functions.core.task_queue import Refused
 from functions.task import (ASK_KEY, DEBUG_KEY, DONE_KEY, QUESTION_KEY, REQUEST_ID_KEY, SERVICE_KEY, service_id, with_answer,
@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 from a2a.server.agent_execution import AgentExecutor
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from a2a.server.request_handlers import DefaultRequestHandlerV2
 from a2a.server.routes import create_agent_card_routes, create_jsonrpc_routes
 import httpx
@@ -21,7 +22,9 @@ PAGE = """<!doctype html><meta charset=utf-8><title>agent status</title>
 <style>body{font:15px system-ui;margin:2rem;max-width:760px}td,th{padding:4px 10px;text-align:left}
 .ok{color:#0a7}.busy{color:#d80}.err{color:#c33}</style>
 <h2 id=h></h2><div id=m></div><table id=t></table>
-<script>async function p(){const s=await (await fetch('status')).json();
+<script>async function p(){const r=await fetch('status',{headers:{Authorization:'Bearer '+location.hash.slice(1)}});
+if(!r.ok){h.textContent='needs the token: open this page as /dashboard#<token> (the token is in the registry folder, file .token)';return}
+const s=await r.json();
 h.textContent=s.name+' (pid '+s.pid+', port '+s.port+')';
 m.innerHTML='uptime '+s.uptime_s+'s | active <b class="'+(s.active?'busy':'ok')+'">'+s.active+'</b> | done '+s.completed+' | errors '+s.errors;
 t.innerHTML='<tr><th>task<th>input<th>state<th>secs</tr>'+s.recent.map(r=>`<tr><td>${r.id.slice(0,8)}<td>${r.input}<td class="${r.state=='error'?'err':r.state=='ok'?'ok':r.state=='done'?'ok':'busy'}">${r.state}<td>${r.secs}</tr>`).join('')}
@@ -150,6 +153,7 @@ def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=Non
     Runnable.listen), which is how an agent gets a port the OS chose and no one else can take; without it `port` is
     bound here (and a busy one falls back to any free port). The agent card and the registry entry carry the real port.
     meta: extra fields written to this agent's registry entry (role, depth, parent_port, ...) for the monitor."""
+    auth.token()                                  # make sure the token exists before the first call can arrive
     sock = sock or ports.bind(port)
     port = sock.getsockname()[1]
     card = build_card(name, desc, port, skill_id, skill_desc, push)
@@ -173,13 +177,15 @@ def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=Non
         try: yield
         finally: f.unlink(missing_ok=True)
 
-    uvicorn.Server(uvicorn.Config(Starlette(routes=routes, lifespan=lifespan), log_level="warning")).run(sockets=[sock])
+    app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(auth.RequireToken)])
+    uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
 
 
-async def connect(url):
-    """A2A client with no read timeout, so long-running agents can be awaited."""
+async def connect(url, registry=None):
+    """A2A client with no read timeout, so long-running agents can be awaited. It carries the agents' token (functions.auth): the one of this process's registry folder, or of `registry`
+    when the agent runs under another one (the eval rig starts each run's agents in a sandbox with its own)."""
     from a2a.client import create_client, ClientConfig
-    return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None))))
+    return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None), headers=auth.headers(registry))))
 
 
 async def own_events(stream, request: str, on_task=None):
@@ -203,7 +209,7 @@ async def own_events(stream, request: str, on_task=None):
 
 
 async def send_task(url, text, on_status=None, ask=None, brief="", service=None, skillset=None, request=None, on_debug=None,
-                    task=None, on_task=None):
+                    task=None, on_task=None, registry=None):
     """Hand one task to the agent at `url` and see it through: log lines go to on_status(state, text), and whenever the
     agent needs the human (INPUT_REQUIRED) the question goes to the async function `ask` and its answer is sent back.
     `brief` is what came before the task (see functions.context.brief); it rides along in the message metadata.
@@ -213,12 +219,13 @@ async def send_task(url, text, on_status=None, ask=None, brief="", service=None,
     `on_debug(dict)` as they are made, and guardrails; its max_seconds counts from now.
     `service` is the service id to send it under (default: BOOTAGENTS_SERVICE_ID); it is stamped on the task and on the human's
     answers, and the summary's "service_id" is the one the agent's answer carried.
+    `registry` is the registry folder of the agent's own stack when it is not this process's (see connect).
     `task` is the id of a running task this is the next request for: it runs when the preceding ones have
     their results, and the call returns with this request's own result. `on_task(task_id)` is told the id once it is known.
     The summary's "tokens" is what the task cost, sub-agents included (functions.tokens), or None. Returns the final summary from consume(); without `ask`, a question ends the call with its state INPUT_REQUIRED."""
     from a2a.helpers import new_text_message
     from a2a.types import SendMessageRequest, TaskState
-    client = await connect(url)
+    client = await connect(url, registry)
     try:
         sid = service_id() if service is None else service
         ids = {} if task is None else {"task_id": task}

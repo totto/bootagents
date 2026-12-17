@@ -170,8 +170,8 @@ registry plus each agent's <code>/status</code>.</p>
   <tr><th>URL</th><th>What it is</th></tr>
   <tr><td><code>GET /.well-known/agent-card.json</code></td><td>The A2A agent card: name (the role), description, the one skill every agent has, where to send messages. A card that answers means the agent is up.</td></tr>
   <tr><td><code>POST /</code></td><td>A2A JSON-RPC: <code>SendMessage</code> and the other A2A methods. Tasks go in here.</td></tr>
-  <tr><td><code>GET /status</code></td><td>Live numbers: pid, uptime, active, completed and failed tasks, recent tasks and the last log lines. The monitor polls it, and a child polls its parent's.</td></tr>
-  <tr><td><code>GET /dashboard</code></td><td>A small page that shows <code>/status</code>, linked from the Agents page.</td></tr>
+  <tr><td><code>GET /status</code></td><td>Live numbers: pid, uptime, active, completed and failed tasks, recent tasks and the last log lines. The monitor polls it, and a child polls its parent's. Needs the token.</td></tr>
+  <tr><td><code>GET /dashboard</code></td><td>A small page that shows <code>/status</code>, linked from the Agents page. The page itself is open; to show anything it needs the token in the address: <code>/dashboard#&lt;token&gt;</code>.</td></tr>
 </table>
 <h3>The agent card</h3>
 <p>The card is how a caller learns what an agent is and where to send it a task, so it is the first thing anyone fetches. This is the

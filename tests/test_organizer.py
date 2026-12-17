@@ -195,10 +195,13 @@ def test_a_sub_agent_gets_no_process_outside_its_rights(made):
 @pytest.mark.parametrize("answers", [False, True])
 def test_a_task_that_stops_reporting_is_looked_into(made, monkeypatch, answers):
     class Client:
+        def __init__(self, **kwargs): self.headers = kwargs.get("headers") or {}      # the probe carries the agents' token
         async def __aenter__(self): return self
         async def __aexit__(self, *exc): return False
         async def get(self, url, timeout=None):
+            assert self.headers.get("Authorization", "").startswith("Bearer "), "the probe must carry the token"
             if not answers: raise httpx.ConnectError("no")
+            return httpx.Response(200, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(org.httpx, "AsyncClient", Client)
 
@@ -218,9 +221,12 @@ def test_a_task_that_stops_reporting_is_looked_into(made, monkeypatch, answers):
 
 def test_a_process_that_answers_is_given_longer_before_a_task_is_written_off(made, monkeypatch):
     class Client:
+        def __init__(self, **kwargs): self.headers = kwargs.get("headers") or {}
         async def __aenter__(self): return self
         async def __aexit__(self, *exc): return False
-        async def get(self, url, timeout=None): return None
+        async def get(self, url, timeout=None):
+            assert self.headers.get("Authorization", "").startswith("Bearer "), "the probe must carry the token"
+            return httpx.Response(200, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(org.httpx, "AsyncClient", Client)
 

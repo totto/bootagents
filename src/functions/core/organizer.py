@@ -28,7 +28,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import skills
-from functions import vault
+from functions import auth, vault
 from functions.serve import connect
 from functions.task import MAX_DEPTH, Hook
 
@@ -299,8 +299,8 @@ class Organizer:
     async def probe(self, port: int) -> None:
         try:
             try:
-                async with httpx.AsyncClient() as h:
-                    await h.get(f"http://127.0.0.1:{port}/status", timeout=CALL_SECONDS)
+                async with httpx.AsyncClient(headers=auth.headers()) as h:
+                    await h.get(f"http://127.0.0.1:{port}/status", timeout=CALL_SECONDS)       # any answer will do: it is alive
                 answers = True
             except Exception:
                 answers = False
@@ -369,7 +369,7 @@ class Remote:
         self.hook, self.port = hook, port
 
     async def post(self, what: str, data: dict, timeout: float) -> dict:
-        async with httpx.AsyncClient() as h:
+        async with httpx.AsyncClient(headers=auth.headers()) as h:
             r = await h.post(f"http://127.0.0.1:{self.hook.port}/organizer/{what}", timeout=timeout,
                              json={**data, "ticket": self.hook.ticket, "port": self.port})
         body = r.json()
