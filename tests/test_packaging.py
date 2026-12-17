@@ -78,3 +78,9 @@ def test_the_smoke_test_checks_that_the_roles_and_pages_are_in_the_build():
     for page in ("/roles", "/skills", "/workers", "/interfaces"):
         assert page in smoke
     assert "word_counter sql" in smoke
+
+
+def test_gitattributes_keeps_the_linux_scripts_on_unix_line_endings():
+    """A Windows checkout converts line endings unless told not to; the test above only sees the result."""
+    rules = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "*.sh text eol=lf" in rules and "packaging/linux/Dockerfile text eol=lf" in rules
