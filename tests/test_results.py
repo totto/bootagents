@@ -361,10 +361,11 @@ def test_the_page_only_ever_downloads_an_attachment(tmp_path, monkeypatch):
 
 def test_send_saves_the_files_without_overwriting(tmp_path, capsys):
     (tmp_path / "a.txt").write_text("mine")
-    send = Send.from_argv(["lead", "go", "--out", str(tmp_path)])
+    target = "http://127.0.0.1:9"        # an address, not the role "lead": a role is looked up among the running agents, and none need run here
+    send = Send.from_argv([target, "go", "--out", str(tmp_path)])
     assert send.save([attachment()]) and (tmp_path / "a.txt").read_text() == "mine"
     assert (tmp_path / "a-2.txt").read_bytes() == b"hello"
-    assert Send.from_argv(["lead", "go"]).save([attachment()]) and "-o <folder>" in capsys.readouterr().err
+    assert Send.from_argv([target, "go"]).save([attachment()]) and "-o <folder>" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- the connectors and sql
