@@ -164,7 +164,7 @@ async def run_case(role: str, case: Case, box: Path, offline: bool = False, secr
         await wait_for_http(f"{url}/.well-known/agent-card.json", proc)
         started = time.monotonic()                              # the time measured is the task's, not the process start-up
         try:
-            r = await asyncio.wait_for(send_task(url, case.input, ask=ask, service="",
+            r = await asyncio.wait_for(send_task(url, case.input, ask=ask, service="", registry=box / "registry",       # the sandbox's own (child_env: A2A_REGISTRY)
                                                  on_status=lambda state, text: text and logs.append(text)), case.timeout)
             run.tokens = r["tokens"] or {}
             if r["state"] == TaskState.TASK_STATE_COMPLETED:

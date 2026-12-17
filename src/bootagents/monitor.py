@@ -26,7 +26,7 @@ from google.protobuf.json_format import MessageToDict
 import skills, webui
 from functions.request import Request
 from functions import agents as agent_list, context, tools, properties
-from functions import task as task_contract, tokens
+from functions import auth, task as task_contract, tokens
 from functions import guards, mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
 from functions.registry import REG
 from functions.core.runnable import Runnable, watch_parent
@@ -124,7 +124,7 @@ async def body_of(request):
         return None
 
 async def api(request):
-    async with httpx.AsyncClient() as c:
+    async with httpx.AsyncClient(headers=auth.headers()) as c:           # the agents' token, for their /status
         items = tree_order(await asyncio.gather(*[one(c, d) for d in agents().values()]))
     return JSONResponse([{**i, **formats(i.get("role") or i.get("name"))} for i in items])
 

@@ -9,7 +9,12 @@ itself, on Windows terminate() runs no cleanup hooks) is removed on sight."""
 import json, os, pathlib, tempfile
 from functions import ports
 
-REG = pathlib.Path(os.environ.get("A2A_REGISTRY", pathlib.Path(tempfile.gettempdir()) / "bootagents-registry"))
+def folder() -> pathlib.Path:
+    """The registry folder as the environment names it now (A2A_REGISTRY, or a folder in the temp directory)."""
+    return pathlib.Path(os.environ.get("A2A_REGISTRY", pathlib.Path(tempfile.gettempdir()) / "bootagents-registry"))
+
+
+REG = folder()
 
 
 def entries(prune: bool = True) -> dict[int, dict]:

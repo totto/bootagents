@@ -7,8 +7,12 @@ agents ask, and see what it cost in tokens.
 Built in Python on the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), with Claude as the model. It runs without
 an API key too: an offline stand-in gives canned replies, so you can try the whole system for free.
 
-> This is a demo and learning project. The agents listen on `127.0.0.1` without authentication. Run it on your own
-> machine and do not expose its ports to a network.
+> This is a demo and learning project. The agents listen on `127.0.0.1` only, and every call to an agent (except its public
+> agent card) must carry a token: a random value in the file `.token` in the registry folder (`A2A_REGISTRY`, or `bootagents-registry`
+> in the temp folder), readable by you only. The agents, `bootagents-send` and the monitor read it themselves; a web page cannot.
+> It keeps other local users and web pages out, not other processes of your own user. Run it on your own machine and do not
+> expose its ports to a network (that needs TLS and a per-peer credential; see `functions/auth.py`). To open an agent's
+> `/dashboard` page in a browser, add the token: `/dashboard#<token>`.
 
 **Contents:** [The agentic idea](#the-agentic-idea) · [How the system works](#how-the-system-works) ·
 [Quick start](#quick-start) · [Check that it works](#check-that-it-works) · [Reference](#reference)

@@ -15,7 +15,7 @@ import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, t
 from abc import ABC, abstractmethod
 from pathlib import Path
 import httpx
-from functions import filters, env, ports, vault
+from functions import auth, filters, env, ports, vault
 from functions.task import MAX_AGENTS, format_log
 
 EMBEDDED_FLAG = "--skills-stdin"      # on the command line of a child that is handed its skillset's own roles, on its stdin after the credentials
@@ -58,7 +58,7 @@ async def wait_for_http(url: str, proc=None, timeout: float = 30.0) -> None:
 
 def watch_parent(port: int, interval: float = 2.0, misses: int = 3, check=None, on_dead=None) -> threading.Thread:
     """Exit this process if the parent on this port stops answering, so a crashed parent leaves no orphans behind."""
-    check = check or (lambda: httpx.get(f"http://127.0.0.1:{port}/status", timeout=1.5).status_code == 200)
+    check = check or (lambda: httpx.get(f"http://127.0.0.1:{port}/status", timeout=1.5, headers=auth.headers()).status_code == 200)
     on_dead = on_dead or (lambda: os._exit(0))
     def loop():
         bad = 0
