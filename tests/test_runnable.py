@@ -1,5 +1,5 @@
 """Tests for functions.core.runnable.Runnable and the runnables built on it."""
-import sys
+import os, sys
 import pytest
 from functions.core import runnable
 from functions.core.runnable import Runnable
@@ -76,17 +76,51 @@ def test_spawn_child_passes_context_one_level_deeper(monkeypatch):
                       "--depth", "2", "--budget", "5", "--parent-port", "9300"]]
 
 
-def test_stop_terminates_waits_and_kills_stragglers():
+def test_stop_terminates_waits_kills_stragglers_and_waits_for_the_killed():
     class P:
         def __init__(self, hangs): self.hangs, self.events = hangs, []
         def terminate(self): self.events.append("terminate")
         def wait(self, timeout):
             self.events.append("wait")
             if self.hangs: raise TimeoutError
-        def kill(self): self.events.append("kill")
+        def kill(self): self.events.append("kill"); self.hangs = False         # a killed process ends
     ok, stuck = P(False), P(True)
     Runnable.stop([ok, stuck])
-    assert ok.events == ["terminate", "wait"] and stuck.events == ["terminate", "wait", "kill"]
+    assert ok.events == ["terminate", "wait"] and stuck.events == ["terminate", "wait", "kill", "wait"]
+
+
+def test_stop_does_not_hang_on_a_process_that_cannot_be_reaped():
+    class P:
+        def terminate(self): pass
+        def kill(self): pass
+        def wait(self, timeout): raise TimeoutError                             # not even a kill ends it
+    Runnable.stop([P()], grace=0)                                               # returns: it does not wait for ever
+
+
+posix = pytest.mark.skipif(os.name != "posix", reason="signals")
+
+
+@posix
+@pytest.mark.parametrize("frozen", [False, True], ids=["ignores_terminate", "frozen_and_ignores_terminate"])
+def test_stop_leaves_no_zombie_behind_a_process_that_will_not_stop(frozen):
+    """A real process that ignores SIGTERM (and is frozen with SIGSTOP in the second case) has to be killed, and afterwards its
+    process id must be gone: a killed process that is not waited for stays a zombie, which pid_alive counts as alive."""
+    import signal, subprocess, time
+    from functions import ports
+    p = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"])
+    time.sleep(0.5)
+    if frozen: os.kill(p.pid, signal.SIGSTOP)
+    Runnable.stop([p], grace=0.5)
+    assert p.returncode == -signal.SIGKILL and not ports.pid_alive(p.pid)
+
+
+@posix
+def test_stop_lets_a_process_that_stops_on_terminate_go_without_killing_it():
+    import signal, subprocess, time
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    time.sleep(0.3)
+    Runnable.stop([p], grace=5)
+    assert p.returncode == -signal.SIGTERM
 
 
 def test_main_watches_the_parent_when_there_is_one(monkeypatch):

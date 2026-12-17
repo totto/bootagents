@@ -389,9 +389,14 @@ class Runnable(ABC):
         os._exit(0)
 
     @staticmethod
-    def stop(procs: list[subprocess.Popen]) -> None:
-        """End child processes: ask them to stop, wait, and kill any that do not."""
+    def stop(procs: list[subprocess.Popen], grace: float = 10) -> None:
+        """End child processes: ask them to stop, wait `grace` seconds for each, and kill any that do not. A killed process is
+        waited for too: until its parent does, it stays a zombie that still has a process id (functions.ports.pid_alive says it
+        is alive), so a frozen process that was killed would look as if it were still there."""
         for p in procs: p.terminate()
         for p in procs:
-            try: p.wait(timeout=10)
-            except Exception: p.kill()
+            try: p.wait(timeout=grace)
+            except Exception:
+                p.kill()
+                try: p.wait(timeout=grace)
+                except Exception: pass                     # it cannot be reaped (a process stuck in the kernel): nothing more to do

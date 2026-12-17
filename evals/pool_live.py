@@ -470,7 +470,8 @@ async def soak(s: Stack):
         await asyncio.sleep(pick.uniform(0, s.idle * 1.4))
         check(len(s.registered()) <= 4, f"{len(s.registered())} processes for at most 4 parameter sets")
     await until(lambda: not s.registered(), s.idle + 40, "every sub-agent to stop")
-    check(not [p for p in s.pids if ports.pid_alive(p)], "processes are left over")
+    # a stopped sub-agent takes its registry entry away a moment before it ends and its parent has waited for it: wait for that
+    await until(lambda: not [p for p in s.pids if ports.pid_alive(p)], 20, "every process to be gone (processes are left over)")
     after = memory_mb(s.proc.pid)
     check(not before or after < before + 100, f"the top agent grew from {before:.0f} to {after:.0f} MB")
 
